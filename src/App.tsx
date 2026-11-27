@@ -106,6 +106,7 @@ export default function App() {
   const ringIntervalRef = useRef<number | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
   const autoListenTimerRef = useRef<number | null>(null);
+  const userTypingRef = useRef(false);
   const wakeProcessingRef = useRef(false);
   const latestCreatedCaseIdRef = useRef<string | null>(null);
 
@@ -186,8 +187,15 @@ export default function App() {
       phase !== 'ENDED' &&
       phase !== 'VOLUNTEER_HANDOVER';
 
-    // When Hands-Free VAD is active, the VAD's own 5.8s no-speech timer drives silence prompts!
-    if (!shouldWatchSilence || walkthroughRunningRef.current || handsFreeRef.current) return;
+    // When Hands-Free VAD or user typing is active, never interrupt with a 6s silence prompt!
+    if (
+      !shouldWatchSilence ||
+      walkthroughRunningRef.current ||
+      handsFreeRef.current ||
+      userTypingRef.current
+    ) {
+      return;
+    }
 
     silenceTimerRef.current = window.setTimeout(() => {
       const res = handleSilenceTimeout(callStateRef.current, casesRef.current);
@@ -235,6 +243,10 @@ export default function App() {
           },
           onEnd: () => {
             setIsSpeaking(false);
+            if (userTypingRef.current) {
+              // Patiently wait while user is typing; do not disturb!
+              return;
+            }
             if (stillActive && handsFreeRef.current && !walkthroughRunningRef.current) {
               // 350ms echo-tail buffer so laptop speaker echo never re-triggers the mic!
               autoListenTimerRef.current = window.setTimeout(() => {
@@ -583,6 +595,36 @@ export default function App() {
     setInterimText('');
     setCallState((prev) => ({ ...prev, phase: 'ENDED' }));
   }, [clearAllCallTimers]);
+
+  const handleTypingStateChange = useCallback(
+    (typing: boolean) => {
+      userTypingRef.current = typing;
+      if (typing) {
+        // Pause silence timer & mic listening so Didi waits patiently while user types
+        if (silenceTimerRef.current !== null) {
+          window.clearTimeout(silenceTimerRef.current);
+          silenceTimerRef.current = null;
+        }
+        if (autoListenTimerRef.current !== null) {
+          window.clearTimeout(autoListenTimerRef.current);
+          autoListenTimerRef.current = null;
+        }
+        voiceAdapter.stopListening();
+        setIsListening(false);
+        setMicLevel(0);
+        setInterimText('Worker is typing — waiting silently until Enter...');
+        if (handsFreeRef.current) {
+          setHandsFreeStatus('Worker is typing — Didi is waiting quietly until you press Enter');
+        }
+      } else {
+        setInterimText('');
+        if (!isSpeaking && callStateRef.current.phase !== 'ENDED') {
+          scheduleSilenceTimer(callStateRef.current.phase);
+        }
+      }
+    },
+    [isSpeaking, scheduleSilenceTimer]
+  );
 
   const handleMicPress = useCallback(() => {
     if (isSpeaking) {
@@ -961,6 +1003,7 @@ export default function App() {
               onAnswerCall={handleAnswer}
               onEndCall={handleEndCall}
               onMicPress={handleMicPress}
+              onTypingStateChange={handleTypingStateChange}
               onSubmitUtterance={(text) => void submitWorkerUtterance(text)}
               onPressDtmf={handlePressDtmf}
               onRepeatSpeech={handleRepeat}

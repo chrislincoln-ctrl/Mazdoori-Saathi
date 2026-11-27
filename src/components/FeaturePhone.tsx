@@ -50,6 +50,7 @@ interface FeaturePhoneProps {
   onAnswerCall: () => void;
   onEndCall: () => void;
   onMicPress: () => void;
+  onTypingStateChange: (typing: boolean) => void;
   onSubmitUtterance: (text: string) => void;
   onPressDtmf: (digit: string) => void;
   onRepeatSpeech: () => void;
@@ -130,6 +131,7 @@ export function FeaturePhone({
   onAnswerCall,
   onEndCall,
   onMicPress,
+  onTypingStateChange,
   onSubmitUtterance,
   onPressDtmf,
   onRepeatSpeech,
@@ -210,6 +212,7 @@ export function FeaturePhone({
     e.preventDefault();
     const cleaned = typedInput.trim();
     if (!cleaned) return;
+    onTypingStateChange(false);
     onSubmitUtterance(cleaned);
     setTypedInput('');
   };
@@ -842,11 +845,21 @@ export function FeaturePhone({
           <input
             type="text"
             value={typedInput}
-            onChange={(e) => setTypedInput(e.target.value)}
+            onFocus={() => {
+              if (isInActiveCall) onTypingStateChange(true);
+            }}
+            onBlur={() => {
+              if (!typedInput.trim()) onTypingStateChange(false);
+            }}
+            onChange={(e) => {
+              const val = e.target.value;
+              setTypedInput(val);
+              if (isInActiveCall) onTypingStateChange(val.length > 0);
+            }}
             disabled={!isInActiveCall}
             placeholder={
               isInActiveCall
-                ? 'Type Hindi, Marathi, Hinglish, or 4 digits...'
+                ? 'Type query (Didi waits silently) & press Enter...'
                 : 'Start & answer a call to speak or type...'
             }
             className="font-script flex-1 rounded-xl border border-[var(--border-strong)] bg-white px-3 py-2 text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] disabled:bg-[var(--surface-elevated)] disabled:opacity-60"
