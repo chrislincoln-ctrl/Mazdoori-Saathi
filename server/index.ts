@@ -9,6 +9,7 @@ import {
   DEFAULT_STT_MODEL,
   DEFAULT_TTS_MODEL,
   resolveSarvamKeyFromHeader,
+  runConverseRequest,
   runSttRequest,
   runTtsRequest,
   runUnderstandRequest,
@@ -49,6 +50,18 @@ app.post('/api/voice/understand', async (req: Request, res: Response) => {
     transcript: String(req.body?.transcript || ''),
     phase: String(req.body?.phase || 'IDLE'),
     currentLanguage: String(req.body?.currentLanguage || 'hi-IN'),
+    apiKey: resolveSarvamKeyFromHeader(req.header('x-sarvam-key')),
+    clientIp: clientIp(req),
+  });
+  res.status(result.status).json(result.body);
+});
+
+app.post('/api/voice/converse', async (req: Request, res: Response) => {
+  const result = await runConverseRequest({
+    transcript: String(req.body?.transcript || ''),
+    phase: String(req.body?.phase || 'AWAIT_INTENT'),
+    languageCode: String(req.body?.languageCode || 'hi-IN'),
+    workerContext: req.body?.workerContext,
     apiKey: resolveSarvamKeyFromHeader(req.header('x-sarvam-key')),
     clientIp: clientIp(req),
   });

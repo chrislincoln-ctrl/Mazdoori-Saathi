@@ -144,6 +144,8 @@ class VoiceAdapterController {
   private preferredMode: VoiceProviderMode = 'browser-zero-key';
   private serverSarvamConfigured = false;
   private speechGenerationId = 0;
+  // Client-side TTS audio cache so pre-warmed greetings & repeated replies start in < 5ms!
+  private clientAudioCache = new Map<string, { audioBase64: string; mimeType: string }>();
 
   setSessionSarvamKey(key: string): void {
     this.sessionSarvamKey = key.trim();
@@ -192,6 +194,81 @@ class VoiceAdapterController {
         llmModel: 'local-rules',
         mode: 'browser-zero-key',
       };
+    }
+  }
+
+  /**
+   * Pre-warms TTS audio in the background (e.g. during missed-call ring/countdown)
+   * so Didi's reply starts in < 5ms with zero dead air!
+   */
+  prewarmTts(text: string, languageCode: SupportedLanguage, pace = 0.96): void {
+    if (this.getActiveMode() !== 'sarvam' || !text.trim()) return;
+    const cacheKey = `${languageCode}|${pace.toFixed(2)}|${text.trim()}`;
+    if (this.clientAudioCache.has(cacheKey)) return;
+
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (this.sessionSarvamKey) {
+      headers['x-sarvam-key'] = this.sessionSarvamKey;
+    }
+    void fetch('/api/voice/tts', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ text: text.trim(), languageCode, pace }),
+    })
+      .then((r) => (r.ok ? r.json() : null))
+      .then((data: { ok?: boolean; audioBase64?: string; mimeType?: string } | null) => {
+        if (data?.ok && data.audioBase64) {
+          this.clientAudioCache.set(cacheKey, {
+            audioBase64: data.audioBase64,
+            mimeType: data.mimeType || 'audio/wav',
+          });
+        }
+      })
+      .catch(() => {});
+  }
+
+  /**
+   * Generates a natural, empathetic, strictly grounded human-Didi reply via
+   * sarvam-105b-conversations for open-ended worker follow-up questions.
+   */
+  async converseAsDidi(params: {
+    transcript: string;
+    phase: CallPhase;
+    languageCode: SupportedLanguage;
+    workerContext?: {
+      verified: boolean;
+      workerName?: string;
+      village?: string;
+      status?: string;
+      amountRupees?: number;
+      daysWorked?: number;
+      daysRecorded?: number;
+      openCaseId?: string | null;
+      volunteerName?: string;
+      delayCompensationRupees?: number;
+    };
+  }): Promise<{ reply: string; latencyMs: number } | null> {
+    if (this.getActiveMode() !== 'sarvam') return null;
+    try {
+      const controller = new AbortController();
+      const timeout = window.setTimeout(() => controller.abort(), 4500);
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (this.sessionSarvamKey) {
+        headers['x-sarvam-key'] = this.sessionSarvamKey;
+      }
+      const res = await fetch('/api/voice/converse', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(params),
+        signal: controller.signal,
+      });
+      window.clearTimeout(timeout);
+      if (!res.ok) return null;
+      const data = (await res.json()) as { ok?: boolean; reply?: string; latencyMs?: number };
+      if (!data.ok || !data.reply) return null;
+      return { reply: data.reply, latencyMs: data.latencyMs ?? 450 };
+    } catch {
+      return null;
     }
   }
 
@@ -297,40 +374,54 @@ class VoiceAdapterController {
     callbacks?: SpeakCallbacks
   ): Promise<boolean> {
     try {
-      const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 5500);
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (this.sessionSarvamKey) {
-        headers['x-sarvam-key'] = this.sessionSarvamKey;
+      const cacheKey = `${languageCode}|${pace.toFixed(2)}|${text.trim()}`;
+      const localHit = this.clientAudioCache.get(cacheKey);
+      let audioBase64 = localHit?.audioBase64;
+      let mimeType = localHit?.mimeType || 'audio/wav';
+
+      if (localHit) {
+        callbacks?.onMeta?.({ provider: 'sarvam', cached: true, latencyMs: 3 });
+      } else {
+        const controller = new AbortController();
+        const timeout = window.setTimeout(() => controller.abort(), 5500);
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (this.sessionSarvamKey) {
+          headers['x-sarvam-key'] = this.sessionSarvamKey;
+        }
+
+        const res = await fetch('/api/voice/tts', {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ text, languageCode, pace }),
+          signal: controller.signal,
+        });
+        window.clearTimeout(timeout);
+
+        if (genId !== this.speechGenerationId) return true;
+        if (!res.ok) return false;
+
+        const data = (await res.json()) as {
+          ok?: boolean;
+          cached?: boolean;
+          latencyMs?: number;
+          audioBase64?: string;
+          mimeType?: string;
+        };
+        if (!data.ok || !data.audioBase64) return false;
+        audioBase64 = data.audioBase64;
+        mimeType = data.mimeType || 'audio/wav';
+        this.clientAudioCache.set(cacheKey, { audioBase64, mimeType });
+        callbacks?.onMeta?.({
+          provider: 'sarvam',
+          cached: Boolean(data.cached),
+          latencyMs: data.latencyMs ?? 0,
+        });
       }
 
-      const res = await fetch('/api/voice/tts', {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ text, languageCode, pace }),
-        signal: controller.signal,
-      });
-      window.clearTimeout(timeout);
-
-      if (genId !== this.speechGenerationId) return true;
-      if (!res.ok) return false;
-
-      const data = (await res.json()) as {
-        ok?: boolean;
-        cached?: boolean;
-        latencyMs?: number;
-        audioBase64?: string;
-        mimeType?: string;
-      };
-      if (!data.ok || !data.audioBase64) return false;
-      callbacks?.onMeta?.({
-        provider: 'sarvam',
-        cached: Boolean(data.cached),
-        latencyMs: data.latencyMs ?? 0,
-      });
+      if (!audioBase64) return false;
 
       return await new Promise<boolean>((resolve) => {
-        const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
+        const audio = new Audio(`data:${mimeType};base64,${audioBase64}`);
         this.currentAudio = audio;
         audio.onplay = () => callbacks?.onStart?.();
         audio.onended = () => {
@@ -670,9 +761,9 @@ class VoiceAdapterController {
       const startedAt = Date.now();
       let stopped = false;
 
-      // Sensitive minimum-tracking adaptive noise floor (works on quiet laptop mics AND noisy rooms)
+      // Snappy minimum-tracking adaptive floor (780ms trailing pause -> ~420ms faster response!)
       const MIN_SPEECH_RMS = 0.011;
-      const SILENCE_AFTER_SPEECH_MS = 1200;
+      const SILENCE_AFTER_SPEECH_MS = 780;
       const NO_SPEECH_TIMEOUT_MS = 6200;
       let noiseFloor = 0.008;
       let speechDetected = false;

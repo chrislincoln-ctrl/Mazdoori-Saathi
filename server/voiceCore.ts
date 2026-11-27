@@ -245,6 +245,128 @@ export async function runUnderstandRequest(params: {
   return { status: 200, body: { ok: false, fallback: true, reason: 'no_model_available' } };
 }
 
+const HUMAN_DIDI_SYSTEM_PROMPT = `You are "Savitri / Mazdoori Saathi Didi", a calm, serious, respectful, deeply empathetic Indian village helpline coordinator speaking on a live telephone call with a rural MGNREGA / VB-G RAM G wage worker.
+
+CRITICAL PERSONA RULES (Sound like a real caring human woman on the phone, NOT a robot):
+1. Reply ONLY in the caller's active language (e.g., natural conversational Hindi for hi-IN, natural Marathi for mr-IN).
+2. Keep every reply to 2 short, clear, warm sentences (max 45 words total) so it plays fast over a phone call and is easy to remember.
+3. Sound genuinely human and serious: use natural respectful phrasing ("जी", "समझ गई", "घबराइए मत", "अच्छा एक बात बताइए") — NEVER say "As an AI", "system", "database", "FTO", "muster roll", "PFMS", or "bot".
+4. STRICT FACTUAL GUARDRAILS (NEVER VIOLATE):
+   - Use ONLY the verified worker record provided in the prompt.
+   - NEVER claim a payment is "Paid" unless status === "paid" and ledgerVerified === true.
+   - NEVER invent or speak Aadhaar numbers or bank account numbers.
+   - If the worker asks about documents for bank mismatch: advise bringing their bank passbook, job card, and Aadhaar to the BC Sakhi or bank branch with Savitri Didi.
+   - If asked about legal entitlements: wages are due within 15 days; after Day 16, delay compensation is 0.05% per day; under VB-G RAM G (2026), households get up to 125 guaranteed work days and 15-day grievance redressal.
+5. End with ONE gentle, reliable guiding question that keeps the call moving (e.g., asking if they want to file the complaint, confirming their village/name, or asking if they have any other doubt).
+6. Return ONLY the plain spoken reply text — no quotes, no markdown, no bullet points.`;
+
+export async function runConverseRequest(params: {
+  transcript: string;
+  phase: string;
+  languageCode: string;
+  workerContext?: {
+    verified: boolean;
+    workerName?: string;
+    village?: string;
+    status?: string;
+    amountRupees?: number;
+    daysWorked?: number;
+    daysRecorded?: number;
+    openCaseId?: string | null;
+    volunteerName?: string;
+    delayCompensationRupees?: number;
+  };
+  apiKey: string;
+  clientIp: string;
+}) {
+  const startedAt = Date.now();
+  if (!params.apiKey) {
+    return { status: 200, body: { ok: false, fallback: true, reason: 'key_not_set' } };
+  }
+  if (!checkRateLimit(params.clientIp)) {
+    return { status: 200, body: { ok: false, fallback: true, reason: 'rate_limited' } };
+  }
+  const transcript = params.transcript.trim();
+  if (!transcript) {
+    return { status: 400, body: { ok: false, error: 'Missing transcript.' } };
+  }
+
+  const ctx = params.workerContext;
+  const safeRecordSummary = ctx?.verified
+    ? `Verified Caller: ${ctx.workerName}, Village ${ctx.village}. Wage Status: ${ctx.status}. Amount: ₹${ctx.amountRupees}. Days worked reported: ${ctx.daysWorked}, recorded: ${ctx.daysRecorded}. Open Case: ${ctx.openCaseId || 'None'}. Assigned Volunteer: ${ctx.volunteerName || 'Savitri Didi'}. Delay Compensation: ₹${ctx.delayCompensationRupees ?? 0}.`
+    : `Caller identity NOT verified yet. Do NOT reveal any specific wage amount, status, or personal details until identity is confirmed.`;
+
+  const modelsToTry = [DEFAULT_LLM_MODEL, 'sarvam-m'].filter(
+    (m, i, arr) => arr.indexOf(m) === i
+  );
+
+  for (const model of modelsToTry) {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 4500);
+
+      const upstream = await fetch(`${SARVAM_BASE}/v1/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${params.apiKey}`,
+          'api-subscription-key': params.apiKey,
+        },
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: HUMAN_DIDI_SYSTEM_PROMPT },
+            {
+              role: 'user',
+              content: `Language: ${params.languageCode}\nCall Phase: ${params.phase}\nVerified Record: ${safeRecordSummary}\nWorker just said: "${transcript.slice(0, 350)}"\nRespond naturally in ${params.languageCode} as Didi:`,
+            },
+          ],
+          temperature: 0.35,
+          max_tokens: 130,
+          stream: false,
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      if (!upstream.ok) {
+        if (upstream.status === 400 || upstream.status === 404) continue;
+        return { status: 200, body: { ok: false, fallback: true, reason: 'upstream_error' } };
+      }
+
+      const data = (await upstream.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+      const rawReply = (data.choices?.[0]?.message?.content ?? '')
+        .replace(/[*_#`"]/g, '')
+        .replace(/\b(fto|muster\s*roll|pfms|neft)\b/gi, 'सरकारी रिकॉर्ड')
+        .replace(/\b\d{9,16}\b/g, '')
+        .trim();
+
+      if (!rawReply) {
+        return { status: 200, body: { ok: false, fallback: true, reason: 'empty_reply' } };
+      }
+
+      return {
+        status: 200,
+        body: {
+          ok: true,
+          provider: 'sarvam-genai',
+          model,
+          reply: rawReply,
+          latencyMs: Date.now() - startedAt,
+        },
+      };
+    } catch {
+      if (model === modelsToTry[modelsToTry.length - 1]) {
+        return { status: 200, body: { ok: false, fallback: true, reason: 'network_error' } };
+      }
+    }
+  }
+
+  return { status: 200, body: { ok: false, fallback: true, reason: 'no_model_available' } };
+}
+
 export async function runSttRequest(params: {
   audioBytes: Uint8Array;
   mimeType: string;

@@ -106,7 +106,7 @@ export function createInitialCallState(
     pendingConfirmText: null,
     pendingDigits: null,
     activeCaseId: matchedCard?.existingOpenCaseId ?? null,
-    speechRate: 0.92,
+    speechRate: 0.96,
     lastSystemSpoken: '',
     statusCard: null,
     lowConfidenceCount: 0,

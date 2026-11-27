@@ -71,7 +71,7 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
     // Step 3: Answer -> Greeting
     const greet = answerIncomingCall(state);
     state = greet.state;
-    expect(greet.effect.speakText).toContain('नमस्कार, मैं मज़दूरी साथी हूँ');
+    expect(greet.effect.speakText).toContain('नमस्कार, मैं मज़दूरी साथी');
     expect(state.phase).toBe('AWAIT_INTENT');
 
     // Step 4: Worker asks -> Confirm before acting

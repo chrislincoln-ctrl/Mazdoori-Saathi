@@ -298,48 +298,126 @@ export default function App() {
         latencyMs,
       });
 
-      // Upgrade with Sarvam GenAI whenever Sarvam is active AND (local rules couldn't classify
-      // OR the speaker spoke a natural multi-word conversational sentence).
-      let genaiOverride:
-        | {
-            intent: typeof localPreview.intent;
-            requestedLanguage?: SupportedLanguage | null;
-            extractedDigits?: string | null;
-            confidence?: number;
-            latencyMs?: number;
-          }
-        | undefined;
+      const isOpenQuestion =
+        /क्यों|कैसे|कितना|कितने|कागज़|कागज|पासबुक|बैंक में|कब आए|कब तक|documents?|passbook|why|how much|what should|how do i/i.test(
+          cleaned
+        );
 
-      const isLongNaturalSentence = cleaned.split(/\s+/).length >= 4;
+      // 1. If the worker asks a genuine open-ended human question (e.g. "बैंक में क्या कागज़ ले जाऊँ?",
+      // "मुआवज़ा कैसे मिलेगा?") and Sarvam is active, respond naturally as human Didi grounded in their record!
       if (
         voiceAdapter.getActiveMode() === 'sarvam' &&
         !walkthroughRunningRef.current &&
-        (localPreview.intent === 'unknown' || isLongNaturalSentence)
+        !current.noisyLine &&
+        (isOpenQuestion || localPreview.intent === 'unknown')
       ) {
-        const aiRes = await voiceAdapter.understandWithGenAI(
-          cleaned,
-          current.phase,
-          current.language
-        );
-        if (aiRes && aiRes.intent !== 'unknown') {
-          genaiOverride = {
-            intent: aiRes.intent,
-            requestedLanguage: aiRes.requestedLanguage,
-            extractedDigits: aiRes.extractedDigits,
-            confidence: aiRes.confidence,
-            latencyMs: aiRes.latencyMs,
-          };
+        // First check if GenAI classifies it into a clear state-machine action (unless explicitly an open question)
+        let handledByStateMachine = false;
+        if (!isOpenQuestion && localPreview.intent === 'unknown') {
+          const aiRes = await voiceAdapter.understandWithGenAI(
+            cleaned,
+            current.phase,
+            current.language
+          );
+          if (aiRes && aiRes.intent !== 'unknown') {
+            handledByStateMachine = true;
+            setIsChecking(false);
+            const res = handleWorkerSpeech(callStateRef.current, cleaned, casesRef.current, {
+              providerConfidence,
+              latencyMs,
+              genaiOverride: {
+                intent: aiRes.intent,
+                requestedLanguage: aiRes.requestedLanguage,
+                extractedDigits: aiRes.extractedDigits,
+                confidence: aiRes.confidence,
+                latencyMs: aiRes.latencyMs,
+              },
+            });
+            applyTransition(res);
+            return;
+          }
         }
-      } else {
-        // Brief visible "checking" pulse (< 220ms) so spoken reply stays under 2 seconds
-        await new Promise((r) => window.setTimeout(r, 180));
+
+        if (!handledByStateMachine) {
+          const card = current.matchedCard;
+          const daysElapsed = card ? Math.abs(card.workCompletedOffsetDays) : 0;
+          const comp =
+            card && card.status === 'late'
+              ? Math.round(card.amountRupees * 0.0005 * Math.max(0, daysElapsed - 16) * 100) / 100
+              : 0;
+          const human = await voiceAdapter.converseAsDidi({
+            transcript: cleaned,
+            phase: current.phase,
+            languageCode: current.language,
+            workerContext: card
+              ? {
+                  verified: current.identityVerified,
+                  workerName: card.workerNameLocalized[current.language],
+                  village: card.villageLocalized[current.language],
+                  status: card.status,
+                  amountRupees: card.amountRupees,
+                  daysWorked: card.daysWorked,
+                  daysRecorded: card.daysRecorded,
+                  openCaseId: current.activeCaseId,
+                  volunteerName: card.assignedVolunteerLocalized[current.language],
+                  delayCompensationRupees: comp,
+                }
+              : { verified: false },
+          });
+
+          if (human?.reply) {
+            setIsChecking(false);
+            const updated: CallMachineState = {
+              ...callStateRef.current,
+              silenceCount: 0,
+              lastSystemSpoken: human.reply,
+              lastNlu: {
+                ...localPreview,
+                confidence: 0.94,
+                latencyMs: human.latencyMs,
+                nluSource: 'sarvam-genai',
+              },
+              transcript: [
+                ...callStateRef.current.transcript,
+                {
+                  id: `${Date.now()}-w`,
+                  speaker: 'worker',
+                  text: cleaned,
+                  language: current.language,
+                  timestamp: new Date().toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false,
+                  }),
+                  confidence: providerConfidence ?? 0.94,
+                  intent: localPreview.intent,
+                },
+                {
+                  id: `${Date.now()}-s`,
+                  speaker: 'system',
+                  text: human.reply,
+                  language: current.language,
+                  timestamp: new Date().toLocaleTimeString('en-IN', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    second: '2-digit',
+                    hour12: false,
+                  }),
+                },
+              ],
+            };
+            applyTransition({ state: updated, effect: { speakText: human.reply } });
+            return;
+          }
+        }
       }
 
+      // 2. Fast deterministic path (< 5ms — zero redundant LLM wait when intent is already clear!)
       setIsChecking(false);
       const res = handleWorkerSpeech(callStateRef.current, cleaned, casesRef.current, {
         providerConfidence,
         latencyMs,
-        genaiOverride,
       });
       applyTransition(res);
     },
@@ -440,6 +518,19 @@ export default function App() {
       fresh.phase = 'DIALING_MISSED';
       setCallState(fresh);
       callStateRef.current = fresh;
+
+      // Pre-warm Didi's Hindi greeting + identity prompt while phone rings so answer plays in < 5ms!
+      const hiPack = getLanguagePack('hi-IN');
+      voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', fresh.speechRate);
+      if (fresh.matchedCard) {
+        const nameHi = fresh.matchedCard.workerNameLocalized['hi-IN'];
+        const villHi = fresh.matchedCard.villageLocalized['hi-IN'];
+        voiceAdapter.prewarmTts(
+          hiPack.speech.confirmIdentity(nameHi, villHi),
+          'hi-IN',
+          fresh.speechRate
+        );
+      }
 
       if (handsFreeRef.current) {
         setHandsFreeStatus('Voice launch matched — dialing free missed call...');
@@ -690,7 +781,7 @@ export default function App() {
   }, [beginListeningTurn, isInActiveCall]);
 
   const handleToggleSlow = useCallback(() => {
-    const nextRate = callStateRef.current.speechRate < 0.8 ? 0.92 : 0.72;
+    const nextRate = callStateRef.current.speechRate < 0.8 ? 0.96 : 0.72;
     setCallState((prev) => ({ ...prev, speechRate: nextRate }));
     callStateRef.current = { ...callStateRef.current, speechRate: nextRate };
     if (isInActiveCall && callStateRef.current.lastSystemSpoken) {
@@ -742,6 +833,19 @@ export default function App() {
       const fresh = createInitialCallState(phone, callStateRef.current.noisyLine);
       setCallState(fresh);
       callStateRef.current = fresh;
+
+      // Pre-warm Didi's Hindi greeting + identity prompt while phone rings so answer plays in < 5ms!
+      const hiPack = getLanguagePack('hi-IN');
+      voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', fresh.speechRate);
+      if (fresh.matchedCard) {
+        const nameHi = fresh.matchedCard.workerNameLocalized['hi-IN'];
+        const villHi = fresh.matchedCard.villageLocalized['hi-IN'];
+        voiceAdapter.prewarmTts(
+          hiPack.speech.confirmIdentity(nameHi, villHi),
+          'hi-IN',
+          fresh.speechRate
+        );
+      }
     },
     [clearAllCallTimers]
   );
