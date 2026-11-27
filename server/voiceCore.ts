@@ -4,7 +4,7 @@ export const DEFAULT_STT_MODEL = process.env.SARVAM_STT_MODEL || 'saaras:v3';
 export const DEFAULT_TTS_MODEL = process.env.SARVAM_TTS_MODEL || 'bulbul:v3';
 export const DEFAULT_TTS_SPEAKER = process.env.SARVAM_TTS_SPEAKER || 'ritu';
 export const DEFAULT_LLM_MODEL = process.env.SARVAM_LLM_MODEL || 'sarvam-105b-conversations';
-export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-3.6-flash';
+export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-3.5-flash-lite';
 
 export function resolveGeminiKey(): string {
   const k = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
@@ -32,8 +32,8 @@ async function callGeminiText(
 
   const baseOrder = opts.models ?? [
     DEFAULT_GEMINI_MODEL,
-    'gemini-3.6-flash',
     'gemini-3.5-flash-lite',
+    'gemini-3.6-flash',
     'gemini-4-hydrogen',
   ];
   const modelsToTry = baseOrder.filter((m, i, arr) => Boolean(m) && arr.indexOf(m) === i);
@@ -451,12 +451,12 @@ export async function runConverseRequest(params: {
       .replace(/\b\d{9,16}\b/g, '')
       .trim();
 
-  // 1. Prefer Gemini 3.6 Flash (with automatic 3.5 Flash-Lite / 4 Hydrogen fallback) when GEMINI_API_KEY is configured
+  // 1. Prefer Gemini 3.5 Flash-Lite (~650ms live voice latency) with automatic 3.6 Flash / 4 Hydrogen fallback
   if (hasGemini) {
     const gem = await callGeminiText(HUMAN_DIDI_SYSTEM_PROMPT, userPrompt, {
       preferFast: true,
-      models: [DEFAULT_GEMINI_MODEL, 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
-      timeoutMs: 5500,
+      models: [DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-4-hydrogen'],
+      timeoutMs: 4500,
     });
     if (gem?.text) {
       const cleaned = sanitizeReply(gem.text);

@@ -118,8 +118,8 @@ export function VoiceSettingsModal({
                   Conversational Brain:{' '}
                   <strong className="text-[var(--ink-primary)]">
                     {serverStatus.geminiConfigured
-                      ? `Gemini (${serverStatus.llmModel || 'gemini-3.6-flash'}) + Sarvam fallback`
-                      : `${serverStatus.llmModel || 'sarvam-105b-conversations'} (add GEMINI_API_KEY in env to upgrade to Gemini 3.6 Flash)`}
+                      ? `Gemini (${serverStatus.llmModel || 'gemini-3.5-flash-lite'}) + Sarvam fallback`
+                      : `${serverStatus.llmModel || 'sarvam-105b-conversations'} (add GEMINI_API_KEY in env to upgrade to Gemini 3.5 Flash-Lite)`}
                   </strong>
                 </p>
               </div>

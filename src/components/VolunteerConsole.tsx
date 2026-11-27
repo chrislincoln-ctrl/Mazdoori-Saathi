@@ -582,7 +582,7 @@ export function VolunteerConsole({
                 <p className="mt-0.5 text-[11px] font-semibold text-[var(--brand-green)]">
                   Brain:{' '}
                   {callState.lastNlu.nluSource === 'gemini-genai'
-                    ? `Gemini (${callState.lastNlu.modelName || 'gemini-3.6-flash'})`
+                    ? `Gemini (${callState.lastNlu.modelName || 'gemini-3.5-flash-lite'})`
                     : callState.lastNlu.nluSource === 'sarvam-genai'
                       ? `Sarvam (${callState.lastNlu.modelName || 'sarvam-105b'})`
                       : 'Deterministic Rules'}
