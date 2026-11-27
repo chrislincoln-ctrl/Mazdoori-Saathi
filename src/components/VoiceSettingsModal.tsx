@@ -107,11 +107,21 @@ export function VoiceSettingsModal({
 
           <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-3.5">
             {serverStatus.sarvamConfigured ? (
-              <div className="flex items-center gap-2 text-xs font-bold text-[#14532D]">
-                <CheckCircle2 className="h-4 w-4" />
-                <span>
-                  SARVAM_API_KEY detected on server (.env). Sarvam Saaras &amp; Bulbul ready!
-                </span>
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2 text-xs font-bold text-[#14532D]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
+                  <span>
+                    SARVAM_API_KEY detected on server — Saaras STT &amp; Bulbul TTS ready.
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--ink-secondary)]">
+                  Conversational Brain:{' '}
+                  <strong className="text-[var(--ink-primary)]">
+                    {serverStatus.geminiConfigured
+                      ? `Gemini (${serverStatus.llmModel || 'gemini-2.5-flash'}) + Sarvam fallback`
+                      : `${serverStatus.llmModel || 'sarvam-105b-conversations'} (add GEMINI_API_KEY in env to upgrade to Gemini 2.5 Flash)`}
+                  </strong>
+                </p>
               </div>
             ) : (
               <div className="space-y-2">

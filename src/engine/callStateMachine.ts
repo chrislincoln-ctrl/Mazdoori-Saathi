@@ -711,6 +711,7 @@ export function handleWorkerSpeech(
       extractedDigits?: string | null;
       confidence?: number;
       latencyMs?: number;
+      provider?: 'gemini-genai' | 'sarvam-genai';
     };
   }
 ): TransitionResult {
@@ -743,7 +744,7 @@ export function handleWorkerSpeech(
           ? localNlu.confidence
           : Math.max(localNlu.confidence, opts.genaiOverride.confidence ?? localNlu.confidence),
         latencyMs: opts.genaiOverride.latencyMs ?? localNlu.latencyMs,
-        nluSource: 'sarvam-genai',
+        nluSource: opts.genaiOverride.provider ?? 'sarvam-genai',
       }
     : localNlu;
 

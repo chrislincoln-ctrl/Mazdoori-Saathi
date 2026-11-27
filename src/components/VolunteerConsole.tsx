@@ -580,10 +580,12 @@ export function VolunteerConsole({
               </p>
               {callState.lastNlu?.nluSource && (
                 <p className="mt-0.5 text-[11px] font-semibold text-[var(--brand-green)]">
-                  NLU:{' '}
-                  {callState.lastNlu.nluSource === 'sarvam-genai'
-                    ? 'Sarvam GenAI Router'
-                    : 'Deterministic Rules'}
+                  Brain:{' '}
+                  {callState.lastNlu.nluSource === 'gemini-genai'
+                    ? 'Gemini 2.5 Flash'
+                    : callState.lastNlu.nluSource === 'sarvam-genai'
+                      ? 'Sarvam GenAI Router'
+                      : 'Deterministic Rules'}
                 </p>
               )}
             </div>

@@ -61,6 +61,7 @@ app.post('/api/voice/converse', async (req: Request, res: Response) => {
     transcript: String(req.body?.transcript || ''),
     phase: String(req.body?.phase || 'AWAIT_INTENT'),
     languageCode: String(req.body?.languageCode || 'hi-IN'),
+    history: Array.isArray(req.body?.history) ? req.body.history : [],
     workerContext: req.body?.workerContext,
     apiKey: resolveSarvamKeyFromHeader(req.header('x-sarvam-key')),
     clientIp: clientIp(req),

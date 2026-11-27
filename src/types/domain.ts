@@ -129,7 +129,7 @@ export interface NluResult {
   matchedPhrase?: string;
   noisyDegraded: boolean;
   latencyMs: number;
-  nluSource?: 'sarvam-genai' | 'local-rules';
+  nluSource?: 'gemini-genai' | 'sarvam-genai' | 'local-rules';
 }
 
 export interface UnderstandResult {
@@ -146,7 +146,7 @@ export interface UnderstandResult {
   requestedLanguage: SupportedLanguage | null;
   extractedDigits: string | null;
   confidence: number;
-  provider: 'sarvam-genai' | 'local-rules';
+  provider: 'gemini-genai' | 'sarvam-genai' | 'local-rules';
   model?: string;
   latencyMs: number;
 }
@@ -207,6 +207,7 @@ export interface CallMachineState {
 
 export interface VoiceStatusResponse {
   sarvamConfigured: boolean;
+  geminiConfigured?: boolean;
   sttModel: string;
   ttsModel: string;
   speaker: string;

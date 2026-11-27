@@ -144,6 +144,7 @@ class VoiceAdapterController {
   private sessionSarvamKey = '';
   private preferredMode: VoiceProviderMode = 'browser-zero-key';
   private serverSarvamConfigured = false;
+  private serverGeminiConfigured = false;
   private speechGenerationId = 0;
   // Client-side TTS audio cache so pre-warmed greetings & repeated replies start in < 5ms!
   private clientAudioCache = new Map<string, { audioBase64: string; mimeType: string }>();
@@ -181,14 +182,17 @@ class VoiceAdapterController {
       if (!res.ok) throw new Error('status failed');
       const data = (await res.json()) as VoiceStatusResponse;
       this.serverSarvamConfigured = data.sarvamConfigured;
+      this.serverGeminiConfigured = Boolean(data.geminiConfigured);
       if (data.sarvamConfigured) {
         this.preferredMode = 'sarvam';
       }
       return data;
     } catch {
       this.serverSarvamConfigured = false;
+      this.serverGeminiConfigured = false;
       return {
         sarvamConfigured: false,
+        geminiConfigured: false,
         sttModel: 'saaras:v3',
         ttsModel: 'bulbul:v3',
         speaker: 'ritu',
@@ -236,6 +240,7 @@ class VoiceAdapterController {
     transcript: string;
     phase: CallPhase;
     languageCode: SupportedLanguage;
+    history?: Array<{ speaker: string; text: string }>;
     workerContext?: {
       verified: boolean;
       workerName?: string;
@@ -257,8 +262,8 @@ class VoiceAdapterController {
       fyDaysUsed?: number;
       fyDaysEntitlement?: number;
     };
-  }): Promise<{ reply: string; latencyMs: number } | null> {
-    if (this.getActiveMode() !== 'sarvam') return null;
+  }): Promise<{ reply: string; latencyMs: number; provider: 'gemini-genai' | 'sarvam-genai' } | null> {
+    if (this.getActiveMode() !== 'sarvam' && !this.serverGeminiConfigured) return null;
     try {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 8500);
@@ -274,9 +279,18 @@ class VoiceAdapterController {
       });
       window.clearTimeout(timeout);
       if (!res.ok) return null;
-      const data = (await res.json()) as { ok?: boolean; reply?: string; latencyMs?: number };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        reply?: string;
+        latencyMs?: number;
+        provider?: string;
+      };
       if (!data.ok || !data.reply) return null;
-      return { reply: data.reply, latencyMs: data.latencyMs ?? 450 };
+      return {
+        reply: data.reply,
+        latencyMs: data.latencyMs ?? 450,
+        provider: data.provider === 'gemini-genai' ? 'gemini-genai' : 'sarvam-genai',
+      };
     } catch {
       return null;
     }
@@ -287,7 +301,7 @@ class VoiceAdapterController {
     phase: CallPhase,
     currentLanguage: SupportedLanguage
   ): Promise<UnderstandResult | null> {
-    if (this.getActiveMode() !== 'sarvam') {
+    if (this.getActiveMode() !== 'sarvam' && !this.serverGeminiConfigured) {
       return null;
     }
     try {
@@ -309,6 +323,7 @@ class VoiceAdapterController {
 
       const data = (await res.json()) as {
         ok?: boolean;
+        provider?: string;
         action?: UnderstandResult['action'];
         callerId?: UnderstandResult['callerId'];
         intent?: UnderstandResult['intent'];
@@ -327,13 +342,59 @@ class VoiceAdapterController {
         requestedLanguage: data.requestedLanguage ?? null,
         extractedDigits: data.extractedDigits ?? null,
         confidence: data.confidence ?? 0.9,
-        provider: 'sarvam-genai',
+        provider: data.provider === 'gemini-genai' ? 'gemini-genai' : 'sarvam-genai',
         model: data.model,
         latencyMs: data.latencyMs ?? 300,
       };
     } catch {
       return null;
     }
+  }
+
+  /**
+   * Plays a pre-cached warm holding phrase (< 10ms) immediately when the worker finishes speaking,
+   * eliminating the 4-5s dead air while the AI brain & TTS prepare a rich solution!
+   * Returns a Promise that resolves once the brief holding line finishes (or immediately if not cached).
+   */
+  playCachedHoldingLine(text: string, languageCode: SupportedLanguage, pace = 0.96): Promise<void> {
+    const cacheKey = `${languageCode}|${pace.toFixed(2)}|${text.trim()}`;
+    const localHit = this.clientAudioCache.get(cacheKey);
+    if (!localHit) {
+      if (this.getActiveMode() !== 'sarvam') {
+        this.stopSpeaking();
+        return this.speakWithBrowserSynthesis(text, languageCode, pace, this.speechGenerationId);
+      }
+      return Promise.resolve();
+    }
+
+    this.stopSpeaking();
+    const myGen = this.speechGenerationId;
+    const binaryStr = window.atob(localHit.audioBase64);
+    const bytes = new Uint8Array(binaryStr.length);
+    for (let i = 0; i < binaryStr.length; i++) {
+      bytes[i] = binaryStr.charCodeAt(i);
+    }
+    const blobUrl = URL.createObjectURL(new Blob([bytes], { type: localHit.mimeType }));
+    this.currentAudioUrl = blobUrl;
+
+    return new Promise<void>((resolve) => {
+      const audio = new Audio(blobUrl);
+      this.currentAudio = audio;
+      const done = () => {
+        if (this.currentAudio === audio) this.currentAudio = null;
+        if (this.currentAudioUrl === blobUrl) {
+          URL.revokeObjectURL(blobUrl);
+          this.currentAudioUrl = null;
+        }
+        resolve();
+      };
+      audio.onended = () => {
+        if (myGen === this.speechGenerationId) done();
+        else resolve();
+      };
+      audio.onerror = done;
+      void audio.play().catch(done);
+    });
   }
 
   /** Instant barge-in stop: kills Sarvam audio, browser TTS, and caption fallback timer. */

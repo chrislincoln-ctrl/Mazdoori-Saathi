@@ -10,4 +10,6 @@ services:
       - SARVAM_TTS_MODEL=${SARVAM_TTS_MODEL:-bulbul:v3}
       - SARVAM_TTS_SPEAKER=${SARVAM_TTS_SPEAKER:-ritu}
       - SARVAM_LLM_MODEL=${SARVAM_LLM_MODEL:-sarvam-105b-conversations}
+      - GEMINI_API_KEY=${GEMINI_API_KEY:-}
+      - GEMINI_LLM_MODEL=${GEMINI_LLM_MODEL:-gemini-2.5-flash}
     restart: unless-stopped

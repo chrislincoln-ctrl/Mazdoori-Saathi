@@ -5,6 +5,7 @@ export async function POST(request: Request) {
     transcript?: string;
     phase?: string;
     languageCode?: string;
+    history?: Array<{ speaker: string; text: string }>;
     workerContext?: {
       verified: boolean;
       workerName?: string;
@@ -32,6 +33,7 @@ export async function POST(request: Request) {
     transcript: String(body.transcript || ''),
     phase: String(body.phase || 'AWAIT_INTENT'),
     languageCode: String(body.languageCode || 'hi-IN'),
+    history: Array.isArray(body.history) ? body.history : [],
     workerContext: body.workerContext,
     apiKey: resolveSarvamKeyFromHeader(request.headers.get('x-sarvam-key')),
     clientIp: ip,

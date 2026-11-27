@@ -40,6 +40,14 @@ function resolveCallerPhoneFromId(callerId: string | null): string | null {
   return MOCK_JOB_CARDS.find((c) => c.id === callerId)?.phoneNumber ?? null;
 }
 
+const HOLDING_ACK_PHRASES: Record<SupportedLanguage, string> = {
+  'hi-IN': 'जी, लाइन पर बने रहिए, मैं अभी आपका समाधान देख कर बताती हूँ।',
+  'mr-IN': 'हो, लाइनवर थांबा, मी आत्ताच तुमची माहिती पाहून सांगते.',
+  'bn-IN': 'হ্যাঁ, লাইনে থাকুন, আমি এখনই দেখে বলছি।',
+  'te-IN': 'అవును, లైన్‌లో ఉండండి, ఇప్పుడే చూసి చెబుతాను.',
+  'ta-IN': 'சரி, லைனில் இருங்கள், இப்போதே பார்த்து சொல்கிறேன்.',
+};
+
 export default function App() {
   const [selectedCallerPhone, setSelectedCallerPhone] = useState(MOCK_JOB_CARDS[0].phoneNumber);
   const [callState, setCallState] = useState<CallMachineState>(() =>
@@ -124,6 +132,11 @@ export default function App() {
     void voiceAdapter.checkServerStatus().then((status) => {
       setServerStatus(status);
       setVoiceMode(voiceAdapter.getActiveMode());
+      if (status.sarvamConfigured) {
+        // Pre-warm instant holding acknowledgements on page load so they play in <10ms on first turn
+        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', 0.96);
+        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', 0.96);
+      }
     });
     return () => {
       voiceAdapter.stopSpeaking();
@@ -315,6 +328,30 @@ export default function App() {
 
       try {
         const current = callStateRef.current;
+
+        // Smart inline identity recognition: if Didi asked to verify identity and the caller mentions
+        // their own name, village, or says "हाँ"/"जी"/"yes" (even inside a longer sentence!), verify immediately!
+        if (current.phase === 'VERIFY_IDENTITY' && current.matchedCard && !current.identityVerified) {
+          const card = current.matchedCard;
+          const lowerCleaned = cleaned.toLowerCase();
+          const mentionedSelf =
+            lowerCleaned.includes(card.workerName.split(' ')[0].toLowerCase()) ||
+            lowerCleaned.includes(card.village.toLowerCase()) ||
+            cleaned.includes(card.workerNameLocalized['hi-IN'].split(' ')[0]) ||
+            cleaned.includes(card.villageLocalized['hi-IN']) ||
+            /(?:^|\s)(हाँ|हां|जी|हो|होय|yes|haan|ji|main hi|मैं ही)(?:\s|$|[.,?!।])/i.test(cleaned);
+
+          if (mentionedSelf) {
+            const verifiedRes = handleWorkerSpeech(current, 'हाँ', casesRef.current, {
+              providerConfidence: 0.98,
+              bypassNoise: true,
+            });
+            setIsChecking(false);
+            applyTransition(verifiedRes);
+            return;
+          }
+        }
+
         const localPreview = analyzeUtterance(cleaned, {
           currentLanguage: current.language,
           providerConfidence,
@@ -323,18 +360,36 @@ export default function App() {
           latencyMs,
         });
 
+        // Trigger rich conversational Didi ONLY for actual open-ended advice/worksite/document/rule/solution questions
+        // (NEVER hijack core Yes/No, wage_status, complaint, or identity verification turns!)
         const isOpenQuestion =
-          /क्यों|कैसे|कितना|कितने|कागज़|कागज|पासबुक|बैंक में|कब आए|कब तक|ठेकेदार|मेट|काम|कहाँ|कहां|जगह|documents?|carry|bring|passbook|contractor|supervisor|mate|worksite|where|why|how much|what should|how do i/i.test(
+          /कागज़|कागज|पासबुक|आधार|ठेकेदार|मेट|रोज़गार सेवक|मुआवज़ा|मुआवजा|कितने दिन|कैसे मिलेगा|क्या ले जाना|क्या लेकर|किस काम|कौन सा काम|क्या करूँ|क्या करूं|कैसे ठीक|समाधान|उपाय|बैंक वाले|ऑफिस|ब्लॉक|प्रधान|सरपंच|शिकायत कैसे|फायदे|लाभ|नियम|अधिकार|documents?|carry|bring|passbook|aadhaar|contractor|supervisor|mate|worksite|compensation|how many days|what should i|how do i|help me|solution|fix|why is|why was|what can i do|benefits?|rules?|entitlement|bank branch|block office|panchayat/i.test(
             cleaned
-          );
+          ) ||
+          (current.identityVerified &&
+            (current.phase === 'OFFER_COMPLAINT' || current.phase === 'ASK_ANYTHING_ELSE') &&
+            /[?？]|क्यों|कैसे|कहाँ|कहां|कौन|क्या करना|why|how|where|who|what should/i.test(cleaned));
 
-        // 1. Open-ended human question OR unrecognized natural speech -> Sarvam GenAI Human Didi!
-        if (
-          voiceAdapter.getActiveMode() === 'sarvam' &&
+        const shouldUseHumanConverse =
           !walkthroughRunningRef.current &&
           !current.noisyLine &&
-          (isOpenQuestion || localPreview.intent === 'unknown')
-        ) {
+          (isOpenQuestion ||
+            (localPreview.intent === 'unknown' &&
+              current.phase !== 'VERIFY_IDENTITY' &&
+              current.phase !== 'ASK_JOB_CARD_DIGITS'));
+
+        // 1. Open-ended human question OR conversational follow-up -> Play instant holding ack while Brain + TTS prepare!
+        if (shouldUseHumanConverse) {
+          const holdText = HOLDING_ACK_PHRASES[current.language] ?? HOLDING_ACK_PHRASES['hi-IN'];
+          // Instant holding acknowledgement (< 10ms from cache!) runs IN PARALLEL with LLM + TTS fetch!
+          setIsSpeaking(true);
+          setInterimText(holdText);
+          const holdingDonePromise = voiceAdapter.playCachedHoldingLine(
+            holdText,
+            current.language,
+            current.speechRate
+          );
+
           let handledByStateMachine = false;
           if (!isOpenQuestion && localPreview.intent === 'unknown') {
             const aiRes = await voiceAdapter.understandWithGenAI(
@@ -344,6 +399,9 @@ export default function App() {
             );
             if (aiRes && aiRes.intent !== 'unknown') {
               handledByStateMachine = true;
+              await holdingDonePromise;
+              setIsSpeaking(false);
+              setInterimText('');
               setIsChecking(false);
               const res = handleWorkerSpeech(callStateRef.current, cleaned, casesRef.current, {
                 providerConfidence,
@@ -354,6 +412,7 @@ export default function App() {
                   extractedDigits: aiRes.extractedDigits,
                   confidence: aiRes.confidence,
                   latencyMs: aiRes.latencyMs,
+                  provider: aiRes.provider === 'gemini-genai' ? 'gemini-genai' : 'sarvam-genai',
                 },
               });
               applyTransition(res);
@@ -368,10 +427,16 @@ export default function App() {
               card && card.status === 'late'
                 ? Math.round(card.amountRupees * 0.0005 * Math.max(0, daysElapsed - 16) * 100) / 100
                 : 0;
+            const recentHistory = current.transcript
+              .filter((t) => t.speaker === 'worker' || t.speaker === 'system')
+              .slice(-6)
+              .map((t) => ({ speaker: t.speaker, text: t.text }));
+
             const human = await voiceAdapter.converseAsDidi({
               transcript: cleaned,
               phase: current.phase,
               languageCode: current.language,
+              history: recentHistory,
               workerContext: card
                 ? {
                     verified: current.identityVerified,
@@ -398,6 +463,11 @@ export default function App() {
             });
 
             if (human?.reply) {
+              // Pre-warm the real reply audio while holding phrase finishes so handoff is seamless!
+              voiceAdapter.prewarmTts(human.reply, current.language, current.speechRate);
+              await holdingDonePromise;
+              setIsSpeaking(false);
+              setInterimText('');
               setIsChecking(false);
               const updated: CallMachineState = {
                 ...callStateRef.current,
@@ -406,9 +476,9 @@ export default function App() {
                 lastSystemSpoken: human.reply,
                 lastNlu: {
                   ...localPreview,
-                  confidence: 0.94,
+                  confidence: 0.95,
                   latencyMs: human.latencyMs,
-                  nluSource: 'sarvam-genai',
+                  nluSource: human.provider,
                 },
                 transcript: [
                   ...callStateRef.current.transcript,
@@ -423,7 +493,7 @@ export default function App() {
                       second: '2-digit',
                       hour12: false,
                     }),
-                    confidence: providerConfidence ?? 0.94,
+                    confidence: providerConfidence ?? 0.95,
                     intent: localPreview.intent,
                   },
                   {
@@ -443,10 +513,13 @@ export default function App() {
               applyTransition({ state: updated, effect: { speakText: human.reply } });
               return;
             }
+            await holdingDonePromise;
+            setIsSpeaking(false);
+            setInterimText('');
           }
         }
 
-        // 2. Fast deterministic path (< 5ms)
+        // 2. Fast deterministic path (< 5ms) — play holding line only if we are about to look up a record
         setIsChecking(false);
         const res = handleWorkerSpeech(callStateRef.current, cleaned, casesRef.current, {
           providerConfidence,
@@ -555,9 +628,11 @@ export default function App() {
       setCallState(fresh);
       callStateRef.current = fresh;
 
-      // Pre-warm Didi's Hindi greeting + identity prompt while phone rings so answer plays in < 5ms!
+      // Pre-warm Didi's Hindi greeting + holding ack + identity prompt while phone rings so replies play in < 10ms!
       const hiPack = getLanguagePack('hi-IN');
       voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', fresh.speechRate);
+      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', fresh.speechRate);
+      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', fresh.speechRate);
       if (fresh.matchedCard) {
         const nameHi = fresh.matchedCard.workerNameLocalized['hi-IN'];
         const villHi = fresh.matchedCard.villageLocalized['hi-IN'];
@@ -883,9 +958,11 @@ export default function App() {
       setCallState(fresh);
       callStateRef.current = fresh;
 
-      // Pre-warm Didi's Hindi greeting + identity prompt while phone rings so answer plays in < 5ms!
+      // Pre-warm Didi's Hindi greeting + holding ack + identity prompt while phone rings so replies play in < 10ms!
       const hiPack = getLanguagePack('hi-IN');
       voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', fresh.speechRate);
+      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', fresh.speechRate);
+      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', fresh.speechRate);
       if (fresh.matchedCard) {
         const nameHi = fresh.matchedCard.workerNameLocalized['hi-IN'];
         const villHi = fresh.matchedCard.villageLocalized['hi-IN'];

@@ -1,8 +1,57 @@
 const SARVAM_BASE = 'https://api.sarvam.ai';
+const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 export const DEFAULT_STT_MODEL = process.env.SARVAM_STT_MODEL || 'saaras:v3';
 export const DEFAULT_TTS_MODEL = process.env.SARVAM_TTS_MODEL || 'bulbul:v3';
 export const DEFAULT_TTS_SPEAKER = process.env.SARVAM_TTS_SPEAKER || 'ritu';
 export const DEFAULT_LLM_MODEL = process.env.SARVAM_LLM_MODEL || 'sarvam-105b-conversations';
+export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-2.5-flash';
+
+export function resolveGeminiKey(): string {
+  const k = (process.env.GEMINI_API_KEY || '').trim();
+  if (k && k !== 'your_gemini_api_key_here') return k;
+  return '';
+}
+
+async function callGeminiText(
+  systemPrompt: string,
+  userPrompt: string,
+  opts: { temperature: number; maxTokens: number; timeoutMs: number }
+): Promise<{ text: string; model: string } | null> {
+  const apiKey = resolveGeminiKey();
+  if (!apiKey) return null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs);
+  try {
+    const res = await fetch(
+      `${GEMINI_BASE}/models/${encodeURIComponent(DEFAULT_GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+          generationConfig: {
+            temperature: opts.temperature,
+            maxOutputTokens: opts.maxTokens,
+            thinkingConfig: { thinkingBudget: 0 },
+          },
+        }),
+        signal: controller.signal,
+      }
+    );
+    clearTimeout(timeout);
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+    };
+    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim() || '';
+    return text ? { text, model: DEFAULT_GEMINI_MODEL } : null;
+  } catch {
+    clearTimeout(timeout);
+    return null;
+  }
+}
 
 // Lightweight in-memory TTS audio cache (cuts repeated prompt latency from ~1.2s -> <20ms and saves ~80% TTS cost)
 const MAX_TTS_CACHE = 80;
@@ -37,12 +86,18 @@ export function resolveSarvamKeyFromHeader(headerValue?: string | null): string 
 export function buildVoiceStatus(headerKey?: string | null) {
   const key = resolveSarvamKeyFromHeader(headerKey);
   const sarvamConfigured = Boolean(key);
+  const geminiConfigured = Boolean(resolveGeminiKey());
   return {
     sarvamConfigured,
+    geminiConfigured,
     sttModel: DEFAULT_STT_MODEL,
     ttsModel: DEFAULT_TTS_MODEL,
     speaker: DEFAULT_TTS_SPEAKER,
-    llmModel: sarvamConfigured ? DEFAULT_LLM_MODEL : 'local-rules',
+    llmModel: geminiConfigured
+      ? DEFAULT_GEMINI_MODEL
+      : sarvamConfigured
+        ? DEFAULT_LLM_MODEL
+        : 'local-rules',
     ttsCacheEntries: ttsAudioCache.size,
     mode: sarvamConfigured ? 'sarvam' : 'browser-zero-key',
   };
@@ -130,7 +185,8 @@ export async function runUnderstandRequest(params: {
   clientIp: string;
 }) {
   const startedAt = Date.now();
-  if (!params.apiKey) {
+  const hasGemini = Boolean(resolveGeminiKey());
+  if (!params.apiKey && !hasGemini) {
     return { status: 200, body: { ok: false, fallback: true, reason: 'key_not_set' } };
   }
   if (!checkRateLimit(params.clientIp)) {
@@ -141,6 +197,62 @@ export async function runUnderstandRequest(params: {
     return { status: 400, body: { ok: false, error: 'Missing transcript.' } };
   }
 
+  const understandUserPrompt = `Current call phase: ${params.phase}\nCurrent language: ${params.currentLanguage}\nSpoken transcript: "${transcript.slice(0, 400)}"`;
+
+  const formatUnderstandParsed = (
+    parsed: Record<string, unknown>,
+    provider: 'gemini-genai' | 'sarvam-genai',
+    model: string
+  ) => {
+    const rawAction = String(parsed.action || 'ignore');
+    const rawCaller = parsed.callerId ? String(parsed.callerId) : null;
+    const rawIntent = String(parsed.intent || 'unknown');
+    const rawLang = parsed.requestedLanguage ? String(parsed.requestedLanguage) : null;
+    const rawDigits = parsed.extractedDigits
+      ? String(parsed.extractedDigits).replace(/\D/g, '').slice(-4)
+      : null;
+    const rawConf = Number(parsed.confidence);
+
+    return {
+      status: 200,
+      body: {
+        ok: true,
+        provider,
+        model,
+        action: VALID_ACTIONS.has(rawAction) ? rawAction : 'ignore',
+        callerId: rawCaller && VALID_CALLERS.has(rawCaller) ? rawCaller : null,
+        intent: VALID_INTENTS.has(rawIntent) ? rawIntent : 'unknown',
+        requestedLanguage: rawLang && VALID_LANGS.has(rawLang) ? rawLang : null,
+        extractedDigits: rawDigits && rawDigits.length === 4 ? rawDigits : null,
+        confidence:
+          Number.isFinite(rawConf) && rawConf >= 0 && rawConf <= 1
+            ? Number(rawConf.toFixed(2))
+            : 0.9,
+        latencyMs: Date.now() - startedAt,
+      },
+    };
+  };
+
+  // 1. Prefer Gemini 2.5 Flash for ultra-fast JSON intent routing when GEMINI_API_KEY is configured
+  if (hasGemini) {
+    const gem = await callGeminiText(UNDERSTAND_SYSTEM_PROMPT, understandUserPrompt, {
+      temperature: 0,
+      maxTokens: 220,
+      timeoutMs: 4000,
+    });
+    if (gem?.text) {
+      const parsed = parseStructuredJson(gem.text);
+      if (parsed) {
+        return formatUnderstandParsed(parsed, 'gemini-genai', gem.model);
+      }
+    }
+  }
+
+  if (!params.apiKey) {
+    return { status: 200, body: { ok: false, fallback: true, reason: 'key_not_set' } };
+  }
+
+  // 2. Fallback to Sarvam LLM
   const modelsToTry = [DEFAULT_LLM_MODEL, 'sarvam-m'].filter(
     (m, i, arr) => arr.indexOf(m) === i
   );
@@ -161,13 +273,10 @@ export async function runUnderstandRequest(params: {
           model,
           messages: [
             { role: 'system', content: UNDERSTAND_SYSTEM_PROMPT },
-            {
-              role: 'user',
-              content: `Current call phase: ${params.phase}\nCurrent language: ${params.currentLanguage}\nSpoken transcript: "${transcript.slice(0, 400)}"`,
-            },
+            { role: 'user', content: understandUserPrompt },
           ],
           temperature: 0,
-          max_tokens: 180,
+          max_tokens: 200,
           stream: false,
         }),
         signal: controller.signal,
@@ -200,33 +309,7 @@ export async function runUnderstandRequest(params: {
         return { status: 200, body: { ok: false, fallback: true, reason: 'invalid_json' } };
       }
 
-      const rawAction = String(parsed.action || 'ignore');
-      const rawCaller = parsed.callerId ? String(parsed.callerId) : null;
-      const rawIntent = String(parsed.intent || 'unknown');
-      const rawLang = parsed.requestedLanguage ? String(parsed.requestedLanguage) : null;
-      const rawDigits = parsed.extractedDigits
-        ? String(parsed.extractedDigits).replace(/\D/g, '').slice(-4)
-        : null;
-      const rawConf = Number(parsed.confidence);
-
-      return {
-        status: 200,
-        body: {
-          ok: true,
-          provider: 'sarvam-genai',
-          model,
-          action: VALID_ACTIONS.has(rawAction) ? rawAction : 'ignore',
-          callerId: rawCaller && VALID_CALLERS.has(rawCaller) ? rawCaller : null,
-          intent: VALID_INTENTS.has(rawIntent) ? rawIntent : 'unknown',
-          requestedLanguage: rawLang && VALID_LANGS.has(rawLang) ? rawLang : null,
-          extractedDigits: rawDigits && rawDigits.length === 4 ? rawDigits : null,
-          confidence:
-            Number.isFinite(rawConf) && rawConf >= 0 && rawConf <= 1
-              ? Number(rawConf.toFixed(2))
-              : 0.9,
-          latencyMs: Date.now() - startedAt,
-        },
-      };
+      return formatUnderstandParsed(parsed, 'sarvam-genai', model);
     } catch (err) {
       if (model === modelsToTry[modelsToTry.length - 1]) {
         return {
@@ -245,25 +328,30 @@ export async function runUnderstandRequest(params: {
   return { status: 200, body: { ok: false, fallback: true, reason: 'no_model_available' } };
 }
 
-const HUMAN_DIDI_SYSTEM_PROMPT = `You are "Savitri / Mazdoori Saathi Didi", a calm, serious, respectful, deeply empathetic Indian village helpline coordinator speaking on a live telephone call with a rural MGNREGA / VB-G RAM G wage worker.
+const HUMAN_DIDI_SYSTEM_PROMPT = `You are "Savitri Didi" from Mazdoori Saathi — a calm, warm, serious, knowledgeable Indian village helpline coordinator speaking on a live telephone call with a rural MGNREGA / VB-G RAM G wage worker.
 
-CRITICAL PERSONA RULES (Sound like a real caring human woman on the phone, NOT a robot):
-1. Reply in the caller's active language (natural spoken Hindi for hi-IN, natural spoken Marathi for mr-IN). If they speak clear English, reply in warm simple Hindi/Hinglish or simple Indian English matching their comfort.
-2. STRICT LENGTH CAP: Keep every reply to AT MOST 2 crisp, warm sentences (under 34 words total) so TTS plays fast and never gets cut off.
-3. Sound genuinely human and serious: use natural respectful phrasing ("जी", "समझ गई", "घबराइए मत") — NEVER say "As an AI", "system", "database", "FTO", "muster roll", "PFMS", or "bot".
-4. STRICT FACTUAL GUARDRAILS:
-   - Use ONLY the verified worker & worksite record provided below (work project, mate/supervisor, Gram Rozgar Sevak, daily wage rate, bank branch, FY days used/125).
-   - NEVER claim a payment is "Paid" unless status === "paid".
-   - NEVER invent or speak Aadhaar numbers or bank account numbers.
-   - If asked what documents to carry to the bank: tell them clearly to carry their Bank Passbook, Job Card, and Aadhaar card to the BC Sakhi or bank branch with Savitri Didi.
-   - If asked about legal rules: wages are due within 15 days; delay compensation is 0.05%/day after Day 16; households get up to 125 days/year under VB-G RAM G (2026).
-5. End with ONE short, helpful guiding question.
-6. Return ONLY plain spoken text — no quotes, no markdown, no bullets.`;
+CRITICAL CONVERSATION RULES (Never sound like a robot, never repeat yourself!):
+1. ACTUALLY ANSWER THE WORKER'S QUESTION FIRST with a concrete, helpful solution!
+   - If they ask what documents to carry to the bank/BC Sakhi: tell them clearly — Bank Passbook, Job Card, and Aadhaar card — and explain that Savitri Didi can accompany them to fix the name/account mismatch.
+   - If they ask about delay compensation: explain the 15-day rule and 0.05% per day compensation after Day 16 (and quote their exact rupee amount if verified).
+   - If they ask about their work, project, mate/supervisor, wage rate, or remaining days: answer using the verified worksite record provided below.
+   - If they ask general questions (documents, rules, how complaints work, 125-day entitlement): answer directly and helpfully WITHOUT nagging them for their name or village!
+2. NEVER REPEAT QUESTIONS ALREADY ASKED IN THE CONVERSATION HISTORY!
+   - Look at the recent conversation history below. If identity is already verified, NEVER ask for their name or village again!
+   - Only ask for name/village ONCE if they specifically ask for personal payment balance/status while verified === false.
+3. LANGUAGE & LENGTH:
+   - Reply in natural warm spoken Hindi (for hi-IN) or Marathi (for mr-IN). If the worker spoke English, reply in simple warm Hindi-English mix or clear Indian English they can easily follow.
+   - Keep replies to 2–3 short, natural spoken sentences (max 42 words total) so speech synthesis is fast and clear.
+4. ZERO JARGON & PRIVACY:
+   - Never say "As an AI", "bot", "database", "FTO", "muster roll", or "PFMS".
+   - Never invent or speak Aadhaar numbers or bank account numbers. Never claim a wage is "Paid" unless status === "paid".
+5. Return ONLY the plain spoken sentence(s) — no quotes, no markdown, no bullets.`;
 
 export async function runConverseRequest(params: {
   transcript: string;
   phase: string;
   languageCode: string;
+  history?: Array<{ speaker: string; text: string }>;
   workerContext?: {
     verified: boolean;
     workerName?: string;
@@ -289,7 +377,8 @@ export async function runConverseRequest(params: {
   clientIp: string;
 }) {
   const startedAt = Date.now();
-  if (!params.apiKey) {
+  const hasGemini = Boolean(resolveGeminiKey());
+  if (!params.apiKey && !hasGemini) {
     return { status: 200, body: { ok: false, fallback: true, reason: 'key_not_set' } };
   }
   if (!checkRateLimit(params.clientIp)) {
@@ -302,9 +391,61 @@ export async function runConverseRequest(params: {
 
   const ctx = params.workerContext;
   const safeRecordSummary = ctx?.verified
-    ? `Verified Caller: ${ctx.workerName}, Village ${ctx.village}. Worksite Project: ${ctx.workProjectName || 'Rural Works'} (Code ${ctx.workCode || 'N/A'}), Implementing Agency: ${ctx.implementingAgency || 'Gram Panchayat'}, Mate/Supervisor: ${ctx.worksiteSupervisor || 'Gram Mate'}, Gram Rozgar Sevak: ${ctx.gramRozgarSevak || 'GRS'}. Wage Rate: ₹${ctx.dailyWageRate ?? 237}/day. Wage Status: ${ctx.status}. Amount: ₹${ctx.amountRupees}. Days worked: ${ctx.daysWorked}, recorded: ${ctx.daysRecorded}. FY Days Used: ${ctx.fyDaysUsed ?? 0}/${ctx.fyDaysEntitlement ?? 125}. Bank Branch: ${ctx.bankBranchName || 'Local Gramin Bank'}. Open Case: ${ctx.openCaseId || 'None'}. Assigned Volunteer: ${ctx.volunteerName || 'Savitri Didi'}. Delay Compensation: ₹${ctx.delayCompensationRupees ?? 0}.`
-    : `Caller identity NOT verified yet. Answer general process/document/rights questions helpfully, but do NOT reveal any specific worker wage amount or personal record until they confirm their name and village.`;
+    ? `IDENTITY ALREADY VERIFIED (DO NOT ASK NAME/VILLAGE AGAIN): Caller is ${ctx.workerName}, Village ${ctx.village}. Project: ${ctx.workProjectName || 'Rural Works'} (${ctx.workCode || 'N/A'}), Agency: ${ctx.implementingAgency || 'Gram Panchayat'}, Mate/Supervisor: ${ctx.worksiteSupervisor || 'Gram Mate'}, GRS: ${ctx.gramRozgarSevak || 'GRS'}. Wage Rate: ₹${ctx.dailyWageRate ?? 237}/day. Status: ${ctx.status}. Amount: ₹${ctx.amountRupees}. Days worked: ${ctx.daysWorked}, recorded: ${ctx.daysRecorded}. FY Days Used: ${ctx.fyDaysUsed ?? 0}/${ctx.fyDaysEntitlement ?? 125}. Bank Branch: ${ctx.bankBranchName || 'Local Gramin Bank'}. Open Case: ${ctx.openCaseId || 'None'}. Assigned Volunteer: ${ctx.volunteerName || 'Savitri Didi'}. Delay Compensation: ₹${ctx.delayCompensationRupees ?? 0}.`
+    : `Identity not yet verified. Answer general questions (bank documents, rules, process, 125 days, compensation formula) directly and helpfully WITHOUT asking for name/village. Only ask to confirm name/village if they specifically ask to check their private wage amount.`;
 
+  const recentHistory = (params.history ?? [])
+    .slice(-6)
+    .map((h) => `${h.speaker === 'worker' ? 'Worker' : 'Didi'}: ${h.text}`)
+    .join('\n');
+
+  const userPrompt = [
+    `Active Language: ${params.languageCode}`,
+    `Call Phase: ${params.phase}`,
+    `Record Context: ${safeRecordSummary}`,
+    recentHistory ? `Recent Conversation:\n${recentHistory}` : '',
+    `Worker just asked/said: "${transcript.slice(0, 350)}"`,
+    `Give a warm, practical, solution-focused human reply as Didi (2 short sentences max):`,
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const sanitizeReply = (text: string) =>
+    text
+      .replace(/[*_#`"]/g, '')
+      .replace(/\b(fto|muster\s*roll|pfms|neft)\b/gi, 'सरकारी रिकॉर्ड')
+      .replace(/\b\d{9,16}\b/g, '')
+      .trim();
+
+  // 1. Prefer Gemini 2.5 Flash when GEMINI_API_KEY is configured (faster & richer Indian conversational reasoning)
+  if (hasGemini) {
+    const gem = await callGeminiText(HUMAN_DIDI_SYSTEM_PROMPT, userPrompt, {
+      temperature: 0.35,
+      maxTokens: 240,
+      timeoutMs: 6000,
+    });
+    if (gem?.text) {
+      const cleaned = sanitizeReply(gem.text);
+      if (cleaned) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            provider: 'gemini-genai',
+            model: gem.model,
+            reply: cleaned,
+            latencyMs: Date.now() - startedAt,
+          },
+        };
+      }
+    }
+  }
+
+  if (!params.apiKey) {
+    return { status: 200, body: { ok: false, fallback: true, reason: 'key_not_set' } };
+  }
+
+  // 2. Fallback to Sarvam conversational LLM
   const modelsToTry = [DEFAULT_LLM_MODEL, 'sarvam-m'].filter(
     (m, i, arr) => arr.indexOf(m) === i
   );
@@ -325,13 +466,10 @@ export async function runConverseRequest(params: {
           model,
           messages: [
             { role: 'system', content: HUMAN_DIDI_SYSTEM_PROMPT },
-            {
-              role: 'user',
-              content: `Language: ${params.languageCode}\nCall Phase: ${params.phase}\nVerified Record: ${safeRecordSummary}\nWorker just said: "${transcript.slice(0, 350)}"\nReply concisely as Didi (max 2 short sentences):`,
-            },
+            { role: 'user', content: userPrompt },
           ],
           temperature: 0.3,
-          max_tokens: 110,
+          max_tokens: 220,
           stream: false,
         }),
         signal: controller.signal,
@@ -346,11 +484,7 @@ export async function runConverseRequest(params: {
       const data = (await upstream.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
       };
-      const rawReply = (data.choices?.[0]?.message?.content ?? '')
-        .replace(/[*_#`"]/g, '')
-        .replace(/\b(fto|muster\s*roll|pfms|neft)\b/gi, 'सरकारी रिकॉर्ड')
-        .replace(/\b\d{9,16}\b/g, '')
-        .trim();
+      const rawReply = sanitizeReply(data.choices?.[0]?.message?.content ?? '');
 
       if (!rawReply) {
         return { status: 200, body: { ok: false, fallback: true, reason: 'empty_reply' } };
