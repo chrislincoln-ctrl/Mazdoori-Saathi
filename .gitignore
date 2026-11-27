@@ -1,0 +1,12 @@
+node_modules/
+dist/
+dist-server/
+.env
+.env.local
+.env.*.local
+*.log
+.DS_Store
+Thumbs.db
+guidelines/
+.vercel/
+graphify-out/

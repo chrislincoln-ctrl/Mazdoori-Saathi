@@ -1,0 +1,995 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { DemoTopBar } from './components/DemoTopBar';
+import { FeaturePhone } from './components/FeaturePhone';
+import { VoiceSettingsModal } from './components/VoiceSettingsModal';
+import { VolunteerConsole } from './components/VolunteerConsole';
+import { getLanguagePack } from './data/languagePacks';
+import { MOCK_JOB_CARDS, UNKNOWN_CALLER_PHONE } from './data/mockJobCards';
+import {
+  answerIncomingCall,
+  createInitialCallState,
+  handleDtmfDigit,
+  handleSilenceTimeout,
+  handleWorkerSpeech,
+  switchCallLanguage,
+  type TransitionResult,
+} from './engine/callStateMachine';
+import { analyzeUtterance, detectWakeActionLocal } from './engine/nlu';
+import type {
+  CallMachineState,
+  CaseStatus,
+  GrievanceCase,
+  SmsMessage,
+  SupportedLanguage,
+  VoiceProviderMode,
+  VoiceStatusResponse,
+} from './types/domain';
+import {
+  loadCases,
+  loadSmsMessages,
+  resetDemoStorage,
+  saveCases,
+  saveSmsMessages,
+} from './utils/storage';
+import { telephonyAudio } from './voice/audioEffects';
+import { voiceAdapter } from './voice/voiceAdapter';
+
+function resolveCallerPhoneFromId(callerId: string | null): string | null {
+  if (!callerId) return null;
+  if (callerId === 'unknown') return UNKNOWN_CALLER_PHONE;
+  return MOCK_JOB_CARDS.find((c) => c.id === callerId)?.phoneNumber ?? null;
+}
+
+export default function App() {
+  const [selectedCallerPhone, setSelectedCallerPhone] = useState(MOCK_JOB_CARDS[0].phoneNumber);
+  const [callState, setCallState] = useState<CallMachineState>(() =>
+    createInitialCallState(MOCK_JOB_CARDS[0].phoneNumber, false)
+  );
+  const [cases, setCases] = useState<GrievanceCase[]>(() => loadCases());
+  const [selectedCaseId, setSelectedCaseId] = useState<string | null>(
+    () => loadCases()[0]?.caseId ?? null
+  );
+  const [smsMessages, setSmsMessages] = useState<SmsMessage[]>(() => loadSmsMessages());
+  const [consoleTab, setConsoleTab] = useState<'queue' | 'debug'>('queue');
+
+  const [callbackCountdown, setCallbackCountdown] = useState(5);
+  const [isListening, setIsListening] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
+  const [isChecking, setIsChecking] = useState(false);
+  const [interimText, setInterimText] = useState('');
+  const [micNotice, setMicNotice] = useState<string | null>(null);
+  const [callSeconds, setCallSeconds] = useState(0);
+  const [lastTtsMeta, setLastTtsMeta] = useState<{
+    provider: 'sarvam' | 'browser';
+    cached: boolean;
+    latencyMs: number;
+  } | null>(null);
+
+  // Hands-free continuous automated voice mode
+  const [handsFreeEnabled, setHandsFreeEnabled] = useState(false);
+  const [handsFreeStatus, setHandsFreeStatus] = useState(
+    'Hands-free armed · Say “Mazdoori Saathi shuru kar” or “Start Mazdoori Saathi”'
+  );
+  const [wakeInterim, setWakeInterim] = useState('');
+
+  const [serverStatus, setServerStatus] = useState<VoiceStatusResponse>({
+    sarvamConfigured: false,
+    sttModel: 'saaras:v3',
+    ttsModel: 'bulbul:v3',
+    speaker: 'ritu',
+    llmModel: 'local-rules',
+    mode: 'browser-zero-key',
+  });
+  const [voiceMode, setVoiceMode] = useState<VoiceProviderMode>('browser-zero-key');
+  const [settingsOpen, setSettingsOpen] = useState(false);
+
+  // 90-second automated walkthrough state
+  const [walkthroughRunning, setWalkthroughRunning] = useState(false);
+  const [walkthroughStepLabel, setWalkthroughStepLabel] = useState('');
+  const [walkthroughProgress, setWalkthroughProgress] = useState(0);
+  const walkthroughAbortRef = useRef<{ aborted: boolean }>({ aborted: false });
+
+  // Live refs for timers & async callbacks
+  const callStateRef = useRef(callState);
+  callStateRef.current = callState;
+  const casesRef = useRef(cases);
+  casesRef.current = cases;
+  const handsFreeRef = useRef(handsFreeEnabled);
+  handsFreeRef.current = handsFreeEnabled;
+  const walkthroughRunningRef = useRef(walkthroughRunning);
+  walkthroughRunningRef.current = walkthroughRunning;
+
+  const callbackTimerRef = useRef<number | null>(null);
+  const ringIntervalRef = useRef<number | null>(null);
+  const silenceTimerRef = useRef<number | null>(null);
+  const autoListenTimerRef = useRef<number | null>(null);
+  const wakeProcessingRef = useRef(false);
+  const latestCreatedCaseIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    saveCases(cases);
+  }, [cases]);
+
+  useEffect(() => {
+    saveSmsMessages(smsMessages);
+  }, [smsMessages]);
+
+  useEffect(() => {
+    void voiceAdapter.checkServerStatus().then((status) => {
+      setServerStatus(status);
+      setVoiceMode(voiceAdapter.getActiveMode());
+    });
+    return () => {
+      voiceAdapter.stopSpeaking();
+      voiceAdapter.stopListening();
+      voiceAdapter.stopWakeListener();
+      telephonyAudio.setNoisyLineStatic(false);
+    };
+  }, []);
+
+  const isInActiveCall =
+    callState.phase !== 'IDLE' &&
+    callState.phase !== 'DIALING_MISSED' &&
+    callState.phase !== 'CALLBACK_WAIT' &&
+    callState.phase !== 'INCOMING_RING' &&
+    callState.phase !== 'ENDED';
+
+  useEffect(() => {
+    if (!isInActiveCall) {
+      setCallSeconds(0);
+      return;
+    }
+    const id = window.setInterval(() => setCallSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(id);
+  }, [isInActiveCall]);
+
+  useEffect(() => {
+    telephonyAudio.setNoisyLineStatic(isInActiveCall && callState.noisyLine);
+  }, [isInActiveCall, callState.noisyLine]);
+
+  const clearAllCallTimers = useCallback(() => {
+    if (callbackTimerRef.current !== null) {
+      window.clearInterval(callbackTimerRef.current);
+      callbackTimerRef.current = null;
+    }
+    if (ringIntervalRef.current !== null) {
+      window.clearInterval(ringIntervalRef.current);
+      ringIntervalRef.current = null;
+    }
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    if (autoListenTimerRef.current !== null) {
+      window.clearTimeout(autoListenTimerRef.current);
+      autoListenTimerRef.current = null;
+    }
+  }, []);
+
+  // Forward ref so applyTransition & startAutoListenTurn can mutually invoke each other cleanly
+  const startAutoListenRef = useRef<() => void>(() => {});
+  const applyTransitionRef = useRef<(res: TransitionResult) => void>(() => {});
+
+  const scheduleSilenceTimer = useCallback((phase: CallMachineState['phase']) => {
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+    const shouldWatchSilence =
+      phase !== 'IDLE' &&
+      phase !== 'DIALING_MISSED' &&
+      phase !== 'CALLBACK_WAIT' &&
+      phase !== 'INCOMING_RING' &&
+      phase !== 'ENDED' &&
+      phase !== 'VOLUNTEER_HANDOVER';
+
+    // When Hands-Free VAD is active, the VAD's own 5.8s no-speech timer drives silence prompts!
+    if (!shouldWatchSilence || walkthroughRunningRef.current || handsFreeRef.current) return;
+
+    silenceTimerRef.current = window.setTimeout(() => {
+      const res = handleSilenceTimeout(callStateRef.current, casesRef.current);
+      applyTransitionRef.current(res);
+    }, 6000);
+  }, []);
+
+  const applyTransition = useCallback(
+    (res: TransitionResult) => {
+      setCallState(res.state);
+      callStateRef.current = res.state;
+
+      if (res.effect.createCase) {
+        const created = res.effect.createCase;
+        latestCreatedCaseIdRef.current = created.caseId;
+        setCases((prev) => [created, ...prev]);
+        setSelectedCaseId(created.caseId);
+      }
+
+      if (res.effect.sendSms) {
+        const sms = res.effect.sendSms;
+        setSmsMessages((prev) => [sms, ...prev]);
+        telephonyAudio.playSmsAlert();
+      }
+
+      const stillActive =
+        !res.effect.endCall &&
+        res.state.phase !== 'ENDED' &&
+        res.state.phase !== 'IDLE' &&
+        res.state.phase !== 'VOLUNTEER_HANDOVER';
+
+      if (res.effect.speakText) {
+        const spoken = res.effect.speakText;
+        if (handsFreeRef.current) {
+          setHandsFreeStatus('Didi is speaking... mic will auto-open when she finishes');
+        }
+        void voiceAdapter.speak(spoken, res.state.language, res.state.speechRate, {
+          onMeta: (meta) => setLastTtsMeta(meta),
+          onStart: () => {
+            setIsSpeaking(true);
+            if (silenceTimerRef.current !== null) {
+              window.clearTimeout(silenceTimerRef.current);
+              silenceTimerRef.current = null;
+            }
+          },
+          onEnd: () => {
+            setIsSpeaking(false);
+            if (stillActive && handsFreeRef.current && !walkthroughRunningRef.current) {
+              // 350ms echo-tail buffer so laptop speaker echo never re-triggers the mic!
+              autoListenTimerRef.current = window.setTimeout(() => {
+                startAutoListenRef.current();
+              }, 350);
+            } else if (stillActive) {
+              scheduleSilenceTimer(callStateRef.current.phase);
+            } else if (handsFreeRef.current) {
+              setHandsFreeStatus(
+                'Call complete · Say “Mazdoori Saathi shuru kar” anytime to start again'
+              );
+            }
+          },
+        });
+      } else if (stillActive) {
+        if (handsFreeRef.current && !walkthroughRunningRef.current) {
+          autoListenTimerRef.current = window.setTimeout(() => startAutoListenRef.current(), 300);
+        } else {
+          scheduleSilenceTimer(res.state.phase);
+        }
+      }
+    },
+    [scheduleSilenceTimer]
+  );
+  applyTransitionRef.current = applyTransition;
+
+  const submitWorkerUtterance = useCallback(
+    async (text: string, providerConfidence?: number, latencyMs?: number) => {
+      const cleaned = text.trim();
+      if (!cleaned) return;
+
+      voiceAdapter.stopSpeaking();
+      setIsSpeaking(false);
+      setIsChecking(true);
+      if (handsFreeRef.current) {
+        setHandsFreeStatus(`Heard: “${cleaned}” · Understanding...`);
+      }
+      if (silenceTimerRef.current !== null) {
+        window.clearTimeout(silenceTimerRef.current);
+        silenceTimerRef.current = null;
+      }
+
+      const current = callStateRef.current;
+      const localPreview = analyzeUtterance(cleaned, {
+        currentLanguage: current.language,
+        providerConfidence,
+        noisyLine: current.noisyLine,
+        expectingDigits: current.phase === 'ASK_JOB_CARD_DIGITS',
+        latencyMs,
+      });
+
+      // Upgrade with Sarvam GenAI whenever Sarvam is active AND (local rules couldn't classify
+      // OR the speaker spoke a natural multi-word conversational sentence).
+      let genaiOverride:
+        | {
+            intent: typeof localPreview.intent;
+            requestedLanguage?: SupportedLanguage | null;
+            extractedDigits?: string | null;
+            confidence?: number;
+            latencyMs?: number;
+          }
+        | undefined;
+
+      const isLongNaturalSentence = cleaned.split(/\s+/).length >= 4;
+      if (
+        voiceAdapter.getActiveMode() === 'sarvam' &&
+        !walkthroughRunningRef.current &&
+        (localPreview.intent === 'unknown' || isLongNaturalSentence)
+      ) {
+        const aiRes = await voiceAdapter.understandWithGenAI(
+          cleaned,
+          current.phase,
+          current.language
+        );
+        if (aiRes && aiRes.intent !== 'unknown') {
+          genaiOverride = {
+            intent: aiRes.intent,
+            requestedLanguage: aiRes.requestedLanguage,
+            extractedDigits: aiRes.extractedDigits,
+            confidence: aiRes.confidence,
+            latencyMs: aiRes.latencyMs,
+          };
+        }
+      } else {
+        // Brief visible "checking" pulse (< 220ms) so spoken reply stays under 2 seconds
+        await new Promise((r) => window.setTimeout(r, 180));
+      }
+
+      setIsChecking(false);
+      const res = handleWorkerSpeech(callStateRef.current, cleaned, casesRef.current, {
+        providerConfidence,
+        latencyMs,
+        genaiOverride,
+      });
+      applyTransition(res);
+    },
+    [applyTransition]
+  );
+
+  const beginListeningTurn = useCallback(() => {
+    const phase = callStateRef.current.phase;
+    const canListen =
+      phase !== 'IDLE' &&
+      phase !== 'DIALING_MISSED' &&
+      phase !== 'CALLBACK_WAIT' &&
+      phase !== 'INCOMING_RING' &&
+      phase !== 'ENDED' &&
+      phase !== 'VOLUNTEER_HANDOVER';
+
+    if (!canListen) return;
+
+    setMicNotice(null);
+    setInterimText('');
+    setIsListening(true);
+    if (handsFreeRef.current) {
+      setHandsFreeStatus('Listening automatically — just speak naturally (auto-sends on pause)');
+    }
+    if (silenceTimerRef.current !== null) {
+      window.clearTimeout(silenceTimerRef.current);
+      silenceTimerRef.current = null;
+    }
+
+    void voiceAdapter.startListening(callStateRef.current.language, {
+      onInterim: (partial) => setInterimText(partial),
+      onNoSpeech: () => {
+        setIsListening(false);
+        setInterimText('');
+        if (handsFreeRef.current && !walkthroughRunningRef.current) {
+          const res = handleSilenceTimeout(callStateRef.current, casesRef.current);
+          applyTransitionRef.current(res);
+        }
+      },
+      onFinal: ({ transcript, confidence, latencyMs }) => {
+        setIsListening(false);
+        setInterimText('');
+        void submitWorkerUtterance(transcript, confidence, latencyMs);
+      },
+      onError: (msg) => {
+        setMicNotice(msg);
+      },
+      onEnd: () => {
+        setIsListening(false);
+      },
+    });
+  }, [submitWorkerUtterance]);
+  startAutoListenRef.current = beginListeningTurn;
+
+  const triggerIncomingRing = useCallback(
+    (autoAnswer = false) => {
+      clearAllCallTimers();
+      setCallState((prev) => ({ ...prev, phase: 'INCOMING_RING' }));
+      telephonyAudio.playIncomingRing();
+
+      if (autoAnswer) {
+        if (handsFreeRef.current) {
+          setHandsFreeStatus('Incoming callback — auto-answering hands-free...');
+        }
+        autoListenTimerRef.current = window.setTimeout(() => {
+          clearAllCallTimers();
+          const res = answerIncomingCall(callStateRef.current);
+          applyTransition(res);
+        }, 1250);
+        return;
+      }
+
+      ringIntervalRef.current = window.setInterval(() => {
+        telephonyAudio.playIncomingRing();
+      }, 2400);
+    },
+    [applyTransition, clearAllCallTimers]
+  );
+
+  const startMissedCall = useCallback(
+    (overridePhone?: string, overrideNoisy?: boolean, autoAnswer = false, quickWait = false) => {
+      clearAllCallTimers();
+      voiceAdapter.stopWakeListener();
+      voiceAdapter.stopSpeaking();
+      voiceAdapter.stopListening();
+      setIsListening(false);
+      setIsSpeaking(false);
+      setMicNotice(null);
+
+      const targetPhone = overridePhone ?? selectedCallerPhone;
+      const noisy = overrideNoisy ?? callStateRef.current.noisyLine;
+      const fresh = createInitialCallState(targetPhone, noisy);
+      fresh.phase = 'DIALING_MISSED';
+      setCallState(fresh);
+      callStateRef.current = fresh;
+
+      if (handsFreeRef.current) {
+        setHandsFreeStatus('Voice launch matched — dialing free missed call...');
+      }
+
+      telephonyAudio.playRingbackPulse();
+      window.setTimeout(() => {
+        if (callStateRef.current.phase !== 'DIALING_MISSED') return;
+        telephonyAudio.playRingbackPulse();
+      }, 1050);
+
+      const waitSeconds = quickWait ? 3 : 5;
+      window.setTimeout(() => {
+        if (callStateRef.current.phase !== 'DIALING_MISSED') return;
+        setCallbackCountdown(waitSeconds);
+        setCallState((prev) => ({ ...prev, phase: 'CALLBACK_WAIT' }));
+        if (handsFreeRef.current) {
+          setHandsFreeStatus(`Missed call received — calling back in ${waitSeconds}s...`);
+        }
+
+        let remaining = waitSeconds;
+        callbackTimerRef.current = window.setInterval(() => {
+          remaining -= 1;
+          setCallbackCountdown(remaining);
+          if (remaining <= 0) {
+            triggerIncomingRing(autoAnswer);
+          }
+        }, 1000);
+      }, 2000);
+    },
+    [clearAllCallTimers, selectedCallerPhone, triggerIncomingRing]
+  );
+
+  // Passive background Wake-Word + GenAI Launch Listener when Hands-Free is ON & IDLE/ENDED
+  useEffect(() => {
+    const idleForWake =
+      handsFreeEnabled &&
+      !walkthroughRunning &&
+      (callState.phase === 'IDLE' || callState.phase === 'ENDED') &&
+      !isSpeaking;
+
+    if (!idleForWake) {
+      voiceAdapter.stopWakeListener();
+      setWakeInterim('');
+      return;
+    }
+
+    setHandsFreeStatus(
+      'Hands-free armed · Say “Mazdoori Saathi shuru kar” or “Start Mazdoori Saathi”'
+    );
+
+    const started = voiceAdapter.startWakeListener({
+      onInterim: (partial) => setWakeInterim(partial),
+      onPhrase: async (phrase) => {
+        if (wakeProcessingRef.current) return;
+        wakeProcessingRef.current = true;
+        setWakeInterim(phrase);
+        setHandsFreeStatus(`Heard “${phrase}” · Checking with AI...`);
+
+        try {
+          const aiResult =
+            voiceAdapter.getActiveMode() === 'sarvam'
+              ? await voiceAdapter.understandWithGenAI(phrase, 'IDLE', callStateRef.current.language)
+              : null;
+          const decision = aiResult ?? detectWakeActionLocal(phrase);
+
+          if (decision.action === 'start_call') {
+            const matchedPhone = resolveCallerPhoneFromId(decision.callerId);
+            const phoneToDial = matchedPhone ?? selectedCallerPhone;
+            if (matchedPhone) {
+              setSelectedCallerPhone(matchedPhone);
+            }
+            setWakeInterim('');
+            startMissedCall(phoneToDial, callStateRef.current.noisyLine, true, true);
+          } else {
+            setHandsFreeStatus(
+              `Heard “${phrase}” · Say “Mazdoori Saathi shuru kar” to start the helpline`
+            );
+          }
+        } finally {
+          window.setTimeout(() => {
+            wakeProcessingRef.current = false;
+          }, 900);
+        }
+      },
+      onError: (msg) => {
+        setMicNotice(msg);
+        setHandsFreeEnabled(false);
+      },
+    });
+
+    if (!started) {
+      setHandsFreeEnabled(false);
+    }
+
+    return () => {
+      voiceAdapter.stopWakeListener();
+    };
+  }, [
+    callState.phase,
+    handsFreeEnabled,
+    isSpeaking,
+    selectedCallerPhone,
+    startMissedCall,
+    walkthroughRunning,
+  ]);
+
+  const handleToggleHandsFree = useCallback(async () => {
+    if (handsFreeRef.current) {
+      setHandsFreeEnabled(false);
+      voiceAdapter.stopWakeListener();
+      voiceAdapter.stopListening();
+      setIsListening(false);
+      setWakeInterim('');
+      return;
+    }
+
+    const granted = await voiceAdapter.requestMicPermissionOnce();
+    if (!granted) {
+      setMicNotice('Please allow microphone access in Chrome/Edge to use Hands-Free Voice.');
+      return;
+    }
+
+    setMicNotice(null);
+    setHandsFreeEnabled(true);
+    handsFreeRef.current = true;
+
+    // If user enables hands-free while already inside an active call, auto-open mic right away!
+    const phase = callStateRef.current.phase;
+    const alreadyInCall =
+      phase !== 'IDLE' &&
+      phase !== 'DIALING_MISSED' &&
+      phase !== 'CALLBACK_WAIT' &&
+      phase !== 'INCOMING_RING' &&
+      phase !== 'ENDED' &&
+      phase !== 'VOLUNTEER_HANDOVER';
+
+    if (alreadyInCall && !isSpeaking) {
+      beginListeningTurn();
+    }
+  }, [beginListeningTurn, isSpeaking]);
+
+  const handleAnswer = useCallback(() => {
+    clearAllCallTimers();
+    const res = answerIncomingCall(callStateRef.current);
+    applyTransition(res);
+  }, [applyTransition, clearAllCallTimers]);
+
+  const handleEndCall = useCallback(() => {
+    clearAllCallTimers();
+    voiceAdapter.stopSpeaking();
+    voiceAdapter.stopListening();
+    telephonyAudio.setNoisyLineStatic(false);
+    setIsListening(false);
+    setIsSpeaking(false);
+    setIsChecking(false);
+    setInterimText('');
+    setCallState((prev) => ({ ...prev, phase: 'ENDED' }));
+  }, [clearAllCallTimers]);
+
+  const handleMicPress = useCallback(() => {
+    if (isSpeaking) {
+      voiceAdapter.stopSpeaking();
+      setIsSpeaking(false);
+    }
+
+    if (isListening) {
+      if (voiceAdapter.getActiveMode() === 'sarvam') {
+        voiceAdapter.finishSarvamRecordingNow();
+      } else {
+        voiceAdapter.stopListening();
+      }
+      setIsListening(false);
+      return;
+    }
+
+    beginListeningTurn();
+  }, [beginListeningTurn, isListening, isSpeaking]);
+
+  // Spacebar instant barge-in shortcut during active calls (when not typing in an input)
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.code !== 'Space' || !isInActiveCall) return;
+      const tag = (ev.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'BUTTON') return;
+      ev.preventDefault();
+      handleMicPress();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleMicPress, isInActiveCall]);
+
+  const handlePressDtmf = useCallback(
+    (digit: string) => {
+      telephonyAudio.playDtmf(digit);
+      if (!isInActiveCall) return;
+      voiceAdapter.stopSpeaking();
+      voiceAdapter.stopListening();
+      setIsSpeaking(false);
+      setIsListening(false);
+      const res = handleDtmfDigit(callStateRef.current, digit, casesRef.current);
+      applyTransition(res);
+    },
+    [applyTransition, isInActiveCall]
+  );
+
+  const handleRepeat = useCallback(() => {
+    if (!isInActiveCall) return;
+    const text = callStateRef.current.lastSystemSpoken;
+    if (!text) return;
+    voiceAdapter.stopListening();
+    setIsListening(false);
+    void voiceAdapter.speak(text, callStateRef.current.language, callStateRef.current.speechRate, {
+      onStart: () => setIsSpeaking(true),
+      onEnd: () => {
+        setIsSpeaking(false);
+        if (handsFreeRef.current) {
+          autoListenTimerRef.current = window.setTimeout(() => beginListeningTurn(), 350);
+        }
+      },
+    });
+  }, [beginListeningTurn, isInActiveCall]);
+
+  const handleToggleSlow = useCallback(() => {
+    const nextRate = callStateRef.current.speechRate < 0.8 ? 0.92 : 0.72;
+    setCallState((prev) => ({ ...prev, speechRate: nextRate }));
+    callStateRef.current = { ...callStateRef.current, speechRate: nextRate };
+    if (isInActiveCall && callStateRef.current.lastSystemSpoken) {
+      voiceAdapter.stopListening();
+      setIsListening(false);
+      void voiceAdapter.speak(
+        callStateRef.current.lastSystemSpoken,
+        callStateRef.current.language,
+        nextRate,
+        {
+          onStart: () => setIsSpeaking(true),
+          onEnd: () => {
+            setIsSpeaking(false);
+            if (handsFreeRef.current) {
+              autoListenTimerRef.current = window.setTimeout(() => beginListeningTurn(), 350);
+            }
+          },
+        }
+      );
+    }
+  }, [beginListeningTurn, isInActiveCall]);
+
+  const handleManualLanguageSwitch = useCallback(
+    (lang: SupportedLanguage) => {
+      if (isInActiveCall) {
+        voiceAdapter.stopListening();
+        setIsListening(false);
+        const res = switchCallLanguage(
+          callStateRef.current,
+          lang,
+          `Language switched to ${getLanguagePack(lang).englishName}`
+        );
+        applyTransition(res);
+      } else {
+        setCallState((prev) => ({ ...prev, language: lang }));
+      }
+    },
+    [applyTransition, isInActiveCall]
+  );
+
+  const handleSelectCaller = useCallback(
+    (phone: string) => {
+      clearAllCallTimers();
+      voiceAdapter.stopSpeaking();
+      voiceAdapter.stopListening();
+      setIsListening(false);
+      setIsSpeaking(false);
+      setSelectedCallerPhone(phone);
+      const fresh = createInitialCallState(phone, callStateRef.current.noisyLine);
+      setCallState(fresh);
+      callStateRef.current = fresh;
+    },
+    [clearAllCallTimers]
+  );
+
+  const handleToggleNoisyLine = useCallback(() => {
+    setCallState((prev) => {
+      const next = { ...prev, noisyLine: !prev.noisyLine };
+      callStateRef.current = next;
+      return next;
+    });
+  }, []);
+
+  const handleUpdateCaseStatus = useCallback((caseId: string, nextStatus: CaseStatus) => {
+    setCases((prev) =>
+      prev.map((c) => {
+        if (c.caseId !== caseId) return c;
+        if (nextStatus === 'Resolved' && !c.resolutionSmsSent) {
+          const pack = getLanguagePack(c.language);
+          const resolvedSms: SmsMessage = {
+            id: `sms-res-${Date.now()}`,
+            toPhone: c.phoneNumber,
+            workerName: c.workerName,
+            caseId: c.caseId,
+            timestamp: new Date().toLocaleTimeString('en-IN', {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+              hour12: false,
+            }),
+            text: pack.speech.smsCaseResolved(c.caseId, c.workerName, c.amountRupees),
+            language: c.language,
+            kind: 'case_resolved',
+            read: false,
+          };
+          setSmsMessages((old) => [resolvedSms, ...old]);
+          telephonyAudio.playSmsAlert();
+          return { ...c, status: nextStatus, resolutionSmsSent: true };
+        }
+        return { ...c, status: nextStatus };
+      })
+    );
+  }, []);
+
+  const handleMarkSmsRead = useCallback(() => {
+    setSmsMessages((prev) => prev.map((m) => ({ ...m, read: true })));
+  }, []);
+
+  const handleSaveVoiceSettings = useCallback(
+    async (mode: VoiceProviderMode, sessionKey: string) => {
+      voiceAdapter.setSessionSarvamKey(sessionKey);
+      voiceAdapter.setPreferredMode(mode);
+      const status = await voiceAdapter.checkServerStatus();
+      setServerStatus(status);
+      voiceAdapter.setPreferredMode(mode);
+      setVoiceMode(voiceAdapter.getActiveMode());
+    },
+    []
+  );
+
+  const handleResetDemo = useCallback(() => {
+    walkthroughAbortRef.current.aborted = true;
+    setWalkthroughRunning(false);
+    clearAllCallTimers();
+    voiceAdapter.stopSpeaking();
+    voiceAdapter.stopListening();
+    const { cases: seedCases, sms } = resetDemoStorage();
+    setCases(seedCases);
+    setSelectedCaseId(seedCases[0]?.caseId ?? null);
+    setSmsMessages(sms);
+    const fresh = createInitialCallState(MOCK_JOB_CARDS[0].phoneNumber, false);
+    setSelectedCallerPhone(MOCK_JOB_CARDS[0].phoneNumber);
+    setCallState(fresh);
+    callStateRef.current = fresh;
+  }, [clearAllCallTimers]);
+
+  const stopWalkthrough = useCallback(() => {
+    walkthroughAbortRef.current.aborted = true;
+    setWalkthroughRunning(false);
+    setWalkthroughStepLabel('');
+    setWalkthroughProgress(0);
+    voiceAdapter.stopSpeaking();
+  }, []);
+
+  const startWalkthrough = useCallback(async () => {
+    walkthroughAbortRef.current = { aborted: false };
+    const token = walkthroughAbortRef.current;
+    setWalkthroughRunning(true);
+    walkthroughRunningRef.current = true;
+    setConsoleTab('queue');
+
+    const wait = (ms: number) =>
+      new Promise<void>((resolve) => {
+        window.setTimeout(resolve, ms);
+      });
+
+    const step = async (label: string, progress: number, fn: () => void, pauseMs: number) => {
+      if (token.aborted) return;
+      setWalkthroughStepLabel(label);
+      setWalkthroughProgress(progress);
+      fn();
+      await wait(pauseMs);
+    };
+
+    const sunitaPhone = MOCK_JOB_CARDS[0].phoneNumber;
+    await step(
+      '1/7 · Sunita Devi dials toll-free missed call (2 rings -> callback)',
+      8,
+      () => {
+        setSelectedCallerPhone(sunitaPhone);
+        startMissedCall(sunitaPhone, false, false, false);
+      },
+      3600
+    );
+    await step(
+      '2/7 · Callback rings -> Sunita answers & hears calm Didi greeting',
+      20,
+      () => {
+        triggerIncomingRing(false);
+      },
+      1500
+    );
+    await step(
+      '2/7 · Answered — Hindi greeting (< 8s)',
+      28,
+      () => {
+        handleAnswer();
+      },
+      4400
+    );
+    await step(
+      '3/7 · Sunita asks in Hinglish/Hindi: “मेरा पैसा नहीं आया”',
+      38,
+      () => {
+        void submitWorkerUtterance('मेरा पैसा नहीं आया');
+      },
+      3800
+    );
+    await step(
+      '3/7 · Confirm-before-acting -> “हाँ” -> Identity gate asks name & village',
+      48,
+      () => {
+        void submitWorkerUtterance('हाँ');
+      },
+      3800
+    );
+    await step(
+      '4/7 · Identity verified -> Rejected wage explained in plain speech (no jargon)',
+      58,
+      () => {
+        void submitWorkerUtterance('हाँ');
+      },
+      5200
+    );
+    await step(
+      '5/7 · Sunita confirms complaint -> 4-digit Case ID read digit-by-digit + SMS sent',
+      68,
+      () => {
+        void submitWorkerUtterance('हाँ');
+      },
+      5800
+    );
+
+    await step(
+      '6/7 · Noisy Line toggle ON -> confidence < 0.6 triggers reprompt & keypad offer',
+      78,
+      () => {
+        setConsoleTab('debug');
+        setCallState((prev) => {
+          const next = { ...prev, noisyLine: true, phase: 'AWAIT_INTENT' as const };
+          callStateRef.current = next;
+          return next;
+        });
+        void submitWorkerUtterance('paisa kab milega');
+      },
+      4000
+    );
+    await step(
+      '6/7 · 2nd noisy turn -> offers DTMF keypad (1 status / 2 Didi)',
+      86,
+      () => {
+        void submitWorkerUtterance('mazdoori status');
+      },
+      4200
+    );
+
+    await step(
+      '7/7 · Savitri Didi resolves case in Volunteer Console -> instant SMS on phone!',
+      95,
+      () => {
+        setCallState((prev) => ({ ...prev, noisyLine: false }));
+        setConsoleTab('queue');
+        const targetId = latestCreatedCaseIdRef.current ?? casesRef.current[0]?.caseId;
+        if (targetId) {
+          setSelectedCaseId(targetId);
+          handleUpdateCaseStatus(targetId, 'Resolved');
+        }
+      },
+      4200
+    );
+
+    if (!token.aborted) {
+      setWalkthroughProgress(100);
+      setWalkthroughStepLabel('Walkthrough complete — try Hands-Free Voice or any caller chip!');
+      await wait(2400);
+      setWalkthroughRunning(false);
+    }
+  }, [
+    handleAnswer,
+    handleUpdateCaseStatus,
+    startMissedCall,
+    submitWorkerUtterance,
+    triggerIncomingRing,
+  ]);
+
+  return (
+    <div className="paper-texture min-h-screen">
+      <DemoTopBar
+        selectedCallerPhone={selectedCallerPhone}
+        onSelectCaller={handleSelectCaller}
+        noisyLine={callState.noisyLine}
+        onToggleNoisyLine={handleToggleNoisyLine}
+        handsFreeEnabled={handsFreeEnabled}
+        handsFreeStatus={handsFreeStatus}
+        onToggleHandsFree={() => void handleToggleHandsFree()}
+        walkthroughRunning={walkthroughRunning}
+        walkthroughStepLabel={walkthroughStepLabel}
+        walkthroughProgress={walkthroughProgress}
+        onToggleWalkthrough={() => {
+          if (walkthroughRunning) stopWalkthrough();
+          else void startWalkthrough();
+        }}
+        voiceMode={voiceMode}
+        sarvamConfigured={serverStatus.sarvamConfigured}
+        onOpenVoiceSettings={() => setSettingsOpen(true)}
+        onResetDemo={handleResetDemo}
+      />
+
+      <main className="mx-auto max-w-[1440px] px-4 py-6 sm:px-6">
+        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
+          {/* Left Panel: Feature-Phone Call Simulator */}
+          <div className="lg:col-span-5 xl:col-span-4">
+            <FeaturePhone
+              callState={callState}
+              callbackCountdown={callbackCountdown}
+              isListening={isListening}
+              isSpeaking={isSpeaking}
+              isChecking={isChecking}
+              interimText={interimText}
+              micNotice={micNotice}
+              callSeconds={callSeconds}
+              voiceMode={voiceMode}
+              handsFreeEnabled={handsFreeEnabled}
+              wakeInterim={wakeInterim}
+              smsMessages={smsMessages}
+              onToggleHandsFree={() => void handleToggleHandsFree()}
+              onStartMissedCall={() => startMissedCall(undefined, undefined, handsFreeRef.current)}
+              onFastForwardCallback={() => triggerIncomingRing(handsFreeRef.current)}
+              onAnswerCall={handleAnswer}
+              onEndCall={handleEndCall}
+              onMicPress={handleMicPress}
+              onSubmitUtterance={(text) => void submitWorkerUtterance(text)}
+              onPressDtmf={handlePressDtmf}
+              onRepeatSpeech={handleRepeat}
+              onToggleSlowSpeed={handleToggleSlow}
+              onSwitchLanguage={handleManualLanguageSwitch}
+              onMarkSmsRead={handleMarkSmsRead}
+            />
+          </div>
+
+          {/* Right Panel: Volunteer ("Saathi") Console + NLU Debug View */}
+          <div className="lg:col-span-7 xl:col-span-8">
+            <VolunteerConsole
+              cases={cases}
+              selectedCaseId={selectedCaseId}
+              onSelectCase={setSelectedCaseId}
+              onUpdateCaseStatus={handleUpdateCaseStatus}
+              callState={callState}
+              voiceMode={voiceMode}
+              lastTtsMeta={lastTtsMeta}
+              activeTab={consoleTab}
+              onChangeTab={setConsoleTab}
+            />
+          </div>
+        </div>
+      </main>
+
+      <VoiceSettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        serverStatus={serverStatus}
+        activeMode={voiceMode}
+        sessionKey={voiceAdapter.getSessionSarvamKey()}
+        onSaveSettings={handleSaveVoiceSettings}
+      />
+    </div>
+  );
+}

@@ -1,0 +1,116 @@
+/* Hallmark-disciplined warm civic token system: Warm Ivory, Deep Forest Green, Marigold Saffron */
+@import "tailwindcss";
+
+:root {
+  --surface-canvas: #faf6ee;
+  --surface-paper: #fffdf9;
+  --surface-elevated: #f4ede0;
+  --surface-ink: #17241c;
+  --surface-handset: #1b241f;
+  --surface-handset-edge: #2b3831;
+  --surface-handset-key: #27332c;
+
+  --ink-primary: #17241c;
+  --ink-secondary: #435449;
+  --ink-muted: #66756b;
+  --ink-inverse: #faf6ee;
+
+  --brand-green: #14532d;
+  --brand-green-hover: #166534;
+  --brand-green-soft: #e6f2ea;
+  --brand-marigold: #d97706;
+  --brand-marigold-bright: #f59e0b;
+  --brand-marigold-soft: #fef3c7;
+
+  --status-paid-bg: #e7f6ec;
+  --status-paid-border: #86efac;
+  --status-paid-ink: #14532d;
+
+  --status-pending-bg: #fef7e0;
+  --status-pending-border: #fcd34d;
+  --status-pending-ink: #92400e;
+
+  --status-alert-bg: #fef2f2;
+  --status-alert-border: #fca5a5;
+  --status-alert-ink: #991b1b;
+
+  --border-subtle: #e5dccb;
+  --border-strong: #cfc2ac;
+
+  --font-ui: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
+  --font-script: 'Noto Sans Devanagari', 'Noto Sans Bengali', 'Noto Sans Telugu', 'Noto Sans Tamil', sans-serif;
+}
+
+html,
+body {
+  overflow-x: clip;
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-ui);
+}
+
+.font-script {
+  font-family: var(--font-script);
+}
+
+/* Accessible instant focus ring */
+:focus-visible {
+  outline: 2px solid var(--brand-marigold);
+  outline-offset: 2px;
+}
+
+/* Subtle warm paper grain background */
+.paper-texture {
+  background-color: var(--surface-canvas);
+  background-image:
+    radial-gradient(circle at 12% 10%, rgba(20, 83, 45, 0.055), transparent 36%),
+    radial-gradient(circle at 88% 14%, rgba(217, 119, 6, 0.07), transparent 38%),
+    radial-gradient(circle at 50% 95%, rgba(20, 83, 45, 0.04), transparent 45%);
+}
+
+/* Feature-phone tactile bevel */
+.handset-shell {
+  background: linear-gradient(165deg, #25312a 0%, #17201b 55%, #111814 100%);
+  box-shadow:
+    0 24px 55px -16px rgba(23, 36, 28, 0.42),
+    0 8px 18px -6px rgba(23, 36, 28, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    inset 0 -2px 0 rgba(0, 0, 0, 0.45);
+}
+
+.handset-key {
+  background: linear-gradient(180deg, #2f3d35 0%, #222d27 100%);
+  box-shadow:
+    0 2px 0 #0d1310,
+    inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: transform 90ms ease, background-color 120ms ease;
+}
+
+.handset-key:active {
+  transform: translateY(1.5px);
+  box-shadow: 0 0 0 #0d1310;
+}
+
+/* Custom subtle scrollbars */
+.thin-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.thin-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.thin-scroll::-webkit-scrollbar-thumb {
+  background-color: rgba(67, 84, 73, 0.22);
+  border-radius: 9999px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
