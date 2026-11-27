@@ -51,8 +51,10 @@ describe('Mazdoori Saathi — Multilingual NLU & Number Parser', () => {
     expect(extractDigitsFromSpeech('four eight two one')).toBe('4821');
   });
 
-  it('recognizes natural Hindi/Hinglish/English wake phrases and optional caller names', () => {
+  it('recognizes natural Hindi/Hinglish/English wake phrases, phonetic variants, and optional caller names', () => {
     expect(detectWakeActionLocal('Mazdoori Saathi ko shuru kar').action).toBe('start_call');
+    expect(detectWakeActionLocal('Madhuri Sathi shuru karo').action).toBe('start_call');
+    expect(detectWakeActionLocal('Majburi saathi start').action).toBe('start_call');
     expect(detectWakeActionLocal('Can you start the Mazdoori Saathi?').action).toBe('start_call');
     const lakshmiLaunch = detectWakeActionLocal('Lakshmi Bai ka call lagao');
     expect(lakshmiLaunch.action).toBe('start_call');

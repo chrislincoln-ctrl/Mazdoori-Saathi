@@ -87,7 +87,7 @@ Schema:
 
 Rules:
 1. If phase is "IDLE" or "ENDED":
-   - Set action="start_call" whenever the speaker naturally asks to open, begin, dial, call, or start Mazdoori Saathi / wage helpline / check MGNREGA money in ANY phrasing or language (e.g. "Mazdoori Saathi shuru kar", "Start Mazdoori Saathi", "Can you start it?", "call lagao", "mera paisa check karna hai", "Lakshmi Bai ka status dekho").
+   - Set action="start_call" whenever the speaker naturally asks to open, begin, dial, call, or start Mazdoori Saathi / wage helpline / check MGNREGA money in ANY phrasing or language — including common ASR phonetic spellings like "Mazdoori Saathi shuru kar", "Madhuri Sathi shuru karo", "Majburi Saathi", "Start Mazdoori Saathi", "Can you start it?", "call lagao", "mera paisa check karna hai", "Lakshmi Bai ka status dekho".
    - Otherwise set action="ignore".
    - If they mention a caller name (Sunita, Ramesh, Lakshmi, Mohan, Kamla, or unknown/new caller), set callerId accordingly; else null.
 2. If phase is an active call phase (not IDLE/ENDED):
@@ -271,11 +271,29 @@ export async function runSttRequest(params: {
   }
 
   try {
+    // Strip codec parameters like "audio/webm;codecs=opus" -> "audio/webm" because Sarvam validates exact MIME strings!
+    const cleanMime = (params.mimeType || 'audio/wav').split(';')[0].trim().toLowerCase();
+    const safeMime =
+      cleanMime === 'audio/wav' ||
+      cleanMime === 'audio/x-wav' ||
+      cleanMime === 'audio/wave' ||
+      cleanMime === 'audio/webm' ||
+      cleanMime === 'audio/mpeg' ||
+      cleanMime === 'audio/mp3' ||
+      cleanMime === 'audio/ogg' ||
+      cleanMime === 'audio/mp4'
+        ? cleanMime
+        : 'audio/wav';
+    const safeFileName =
+      safeMime === 'audio/wav'
+        ? 'utterance.wav'
+        : params.fileName || 'utterance.webm';
+
     const formData = new FormData();
     const audioBlob = new Blob([new Uint8Array(params.audioBytes)], {
-      type: params.mimeType || 'audio/webm',
+      type: safeMime,
     });
-    formData.append('file', audioBlob, params.fileName || 'utterance.webm');
+    formData.append('file', audioBlob, safeFileName);
     formData.append('model', DEFAULT_STT_MODEL);
     if (params.languageCode && params.languageCode !== 'auto') {
       formData.append('language_code', params.languageCode);

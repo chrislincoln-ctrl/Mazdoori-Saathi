@@ -14,6 +14,7 @@ export interface SpeakCallbacks {
 
 export interface ListenCallbacks {
   onInterim?: (text: string) => void;
+  onLevel?: (level: number) => void;
   onSpeechDetected?: () => void;
   onNoSpeech?: () => void;
   onFinal: (result: {
@@ -57,27 +58,87 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 }
 
 /**
- * Dual-Adapter Voice Service with Web Audio VAD & GenAI Intent Routing:
- * 1. Sarvam AI Adapter (Saaras STT with auto-pause VAD + Bulbul TTS + sarvam-105b-conversations)
+ * Downsamples Float32 PCM chunks into a crisp 16kHz 16-bit mono PCM WAV Blob.
+ * Accepted natively by Sarvam Saaras v3 across every browser (no WebM/Opus MIME mismatches!).
+ */
+function encodePcmToWav16k(chunks: Float32Array[], inputSampleRate: number): Blob {
+  let totalLength = 0;
+  for (const c of chunks) totalLength += c.length;
+  const merged = new Float32Array(totalLength);
+  let offset = 0;
+  for (const c of chunks) {
+    merged.set(c, offset);
+    offset += c.length;
+  }
+
+  const targetRate = 16000;
+  const ratio = inputSampleRate / targetRate;
+  const outLength = Math.max(1, Math.floor(merged.length / ratio));
+  const samples = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const start = Math.floor(i * ratio);
+    const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+    let sum = 0;
+    let count = 0;
+    for (let j = start; j < end; j++) {
+      sum += merged[j];
+      count += 1;
+    }
+    const sample = count > 0 ? sum / count : merged[start] ?? 0;
+    const clamped = Math.max(-1, Math.min(1, sample));
+    samples[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
+  }
+
+  const buffer = new ArrayBuffer(44 + samples.length * 2);
+  const view = new DataView(buffer);
+  const writeStr = (pos: number, str: string) => {
+    for (let i = 0; i < str.length; i++) view.setUint8(pos + i, str.charCodeAt(i));
+  };
+
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + samples.length * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true); // PCM chunk size
+  view.setUint16(20, 1, true); // PCM format
+  view.setUint16(22, 1, true); // mono
+  view.setUint32(24, targetRate, true);
+  view.setUint32(28, targetRate * 2, true); // byte rate
+  view.setUint16(32, 2, true); // block align
+  view.setUint16(34, 16, true); // bits per sample
+  writeStr(36, 'data');
+  view.setUint32(40, samples.length * 2, true);
+
+  let byteOffset = 44;
+  for (let i = 0; i < samples.length; i++) {
+    view.setInt16(byteOffset, samples[i], true);
+    byteOffset += 2;
+  }
+
+  return new Blob([buffer], { type: 'audio/wav' });
+}
+
+/**
+ * Dual-Adapter Voice Service with Pure-WAV PCM Capture, Minimum-Tracking VAD & GenAI Routing:
+ * 1. Sarvam AI Adapter (16kHz WAV -> Saaras STT + Bulbul TTS + sarvam-105b-conversations)
  * 2. Zero-Key Browser Adapter (Web Speech API + speechSynthesis + local rules fallback)
- *
- * Supports hands-free continuous turn-taking, passive wake-phrase monitoring, and instant barge-in.
  */
 class VoiceAdapterController {
   private currentAudio: HTMLAudioElement | null = null;
   private fallbackTimer: number | null = null;
   private recognition: BrowserSpeechRecognition | null = null;
+
   private wakeRecognition: BrowserSpeechRecognition | null = null;
   private wakeActive = false;
   private wakeRestartTimer: number | null = null;
+  private wakeInterimDebounceTimer: number | null = null;
 
-  private mediaRecorder: MediaRecorder | null = null;
   private mediaStream: MediaStream | null = null;
-  private vadAudioCtx: AudioContext | null = null;
-  private vadPollTimer: number | null = null;
-  private recordedChunks: Blob[] = [];
-  private recordStopTimer: number | null = null;
-  private discardCurrentRecording = false;
+  private captureAudioCtx: AudioContext | null = null;
+  private captureProcessor: ScriptProcessorNode | null = null;
+  private captureSource: MediaStreamAudioSourceNode | null = null;
+  private captureStopFn: ((sendAudio: boolean, wasSilent?: boolean) => void) | null = null;
+  private recordMaxTimer: number | null = null;
 
   private sessionSarvamKey = '';
   private preferredMode: VoiceProviderMode = 'browser-zero-key';
@@ -134,10 +195,6 @@ class VoiceAdapterController {
     }
   }
 
-  /**
-   * Calls backend GenAI Natural-Language Intent & Launch Router (sarvam-105b-conversations).
-   * Returns null smoothly if no key is configured so local rules take over seamlessly.
-   */
   async understandWithGenAI(
     transcript: string,
     phase: CallPhase,
@@ -189,20 +246,6 @@ class VoiceAdapterController {
       };
     } catch {
       return null;
-    }
-  }
-
-  /** Requests mic permission once on the user's "Enable Hands-Free" click. */
-  async requestMicPermissionOnce(): Promise<boolean> {
-    if (typeof navigator === 'undefined' || !navigator.mediaDevices) return false;
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
-      stream.getTracks().forEach((t) => t.stop());
-      return true;
-    } catch {
-      return false;
     }
   }
 
@@ -381,9 +424,8 @@ class VoiceAdapterController {
   }
 
   /**
-   * Passive background wake-word listener (zero Sarvam cost while idle!).
-   * Continuously listens for natural Hindi/English speech and passes phrases
-   * to the GenAI intent router to decide whether to launch Mazdoori Saathi.
+   * Reliable Passive Wake Listener with 700ms stabilized-interim trigger + auto-restart.
+   * Fires fast even when Chrome's SpeechRecognition delays marking isFinal=true!
    */
   startWakeListener(callbacks: {
     onInterim?: (text: string) => void;
@@ -393,39 +435,68 @@ class VoiceAdapterController {
     const Ctor = getSpeechRecognitionCtor();
     if (!Ctor) {
       callbacks.onError?.(
-        'Continuous wake listening requires Chrome or Edge. You can still use live mic inside a call.'
+        'Hands-free wake listening requires Chrome or Edge. You can still tap Give Missed Call and speak live.'
       );
       return false;
     }
 
     this.stopWakeListener();
     this.wakeActive = true;
+    let lastEmittedPhrase = '';
+    let lastEmittedAt = 0;
+
+    const emitOnce = (phrase: string) => {
+      const cleaned = phrase.trim();
+      if (!cleaned) return;
+      const now = Date.now();
+      if (cleaned === lastEmittedPhrase && now - lastEmittedAt < 2500) return;
+      lastEmittedPhrase = cleaned;
+      lastEmittedAt = now;
+      if (this.wakeInterimDebounceTimer !== null) {
+        window.clearTimeout(this.wakeInterimDebounceTimer);
+        this.wakeInterimDebounceTimer = null;
+      }
+      callbacks.onPhrase(cleaned);
+    };
 
     const launch = () => {
       if (!this.wakeActive) return;
       const rec = new Ctor();
       this.wakeRecognition = rec;
-      rec.lang = 'hi-IN';
+      // en-IN recognizes BOTH English ("Start Mazdoori Saathi") AND Hinglish ("Mazdoori Saathi shuru kar") cleanly!
+      rec.lang = 'en-IN';
       rec.continuous = true;
       rec.interimResults = true;
-      rec.maxAlternatives = 1;
+      rec.maxAlternatives = 2;
 
       rec.onresult = (event) => {
         if (!this.wakeActive) return;
         const startIdx = event.resultIndex ?? 0;
-        let interim = '';
+        let interimCombined = '';
+
         for (let i = startIdx; i < event.results.length; i++) {
           const item = event.results[i];
           const text = item[0].transcript.trim();
           if (item.isFinal && text) {
             callbacks.onInterim?.('');
-            callbacks.onPhrase(text);
+            emitOnce(text);
           } else if (text) {
-            interim += text;
+            interimCombined += (interimCombined ? ' ' : '') + text;
           }
         }
-        if (interim) {
-          callbacks.onInterim?.(interim);
+
+        if (interimCombined) {
+          callbacks.onInterim?.(interimCombined);
+          if (this.wakeInterimDebounceTimer !== null) {
+            window.clearTimeout(this.wakeInterimDebounceTimer);
+          }
+          // If speaker pauses ~700ms on an interim phrase, evaluate immediately without waiting for Chrome's slow finalization!
+          const snapshot = interimCombined;
+          this.wakeInterimDebounceTimer = window.setTimeout(() => {
+            if (this.wakeActive) {
+              emitOnce(snapshot);
+            }
+          }, 700);
         }
       };
 
@@ -439,16 +510,15 @@ class VoiceAdapterController {
       rec.onend = () => {
         this.wakeRecognition = null;
         if (this.wakeActive) {
-          this.wakeRestartTimer = window.setTimeout(() => launch(), 350);
+          this.wakeRestartTimer = window.setTimeout(() => launch(), 280);
         }
       };
 
       try {
         rec.start();
       } catch {
-        // retry shortly if audio device is transitioning
         if (this.wakeActive) {
-          this.wakeRestartTimer = window.setTimeout(() => launch(), 700);
+          this.wakeRestartTimer = window.setTimeout(() => launch(), 650);
         }
       }
     };
@@ -463,6 +533,10 @@ class VoiceAdapterController {
       window.clearTimeout(this.wakeRestartTimer);
       this.wakeRestartTimer = null;
     }
+    if (this.wakeInterimDebounceTimer !== null) {
+      window.clearTimeout(this.wakeInterimDebounceTimer);
+      this.wakeInterimDebounceTimer = null;
+    }
     if (this.wakeRecognition) {
       try {
         this.wakeRecognition.abort();
@@ -473,27 +547,40 @@ class VoiceAdapterController {
     }
   }
 
-  private cleanupVadResources(): void {
-    if (this.vadPollTimer !== null) {
-      window.clearInterval(this.vadPollTimer);
-      this.vadPollTimer = null;
+  private cleanupCaptureResources(): void {
+    if (this.recordMaxTimer !== null) {
+      window.clearTimeout(this.recordMaxTimer);
+      this.recordMaxTimer = null;
     }
-    if (this.recordStopTimer !== null) {
-      window.clearTimeout(this.recordStopTimer);
-      this.recordStopTimer = null;
+    if (this.captureProcessor) {
+      this.captureProcessor.onaudioprocess = null;
+      try {
+        this.captureProcessor.disconnect();
+      } catch {
+        // ignore
+      }
+      this.captureProcessor = null;
     }
-    if (this.vadAudioCtx) {
-      void this.vadAudioCtx.close().catch(() => {});
-      this.vadAudioCtx = null;
+    if (this.captureSource) {
+      try {
+        this.captureSource.disconnect();
+      } catch {
+        // ignore
+      }
+      this.captureSource = null;
+    }
+    if (this.captureAudioCtx) {
+      void this.captureAudioCtx.close().catch(() => {});
+      this.captureAudioCtx = null;
     }
     if (this.mediaStream) {
       this.mediaStream.getTracks().forEach((t) => t.stop());
       this.mediaStream = null;
     }
+    this.captureStopFn = null;
   }
 
   stopListening(): void {
-    this.discardCurrentRecording = true;
     if (this.recognition) {
       try {
         this.recognition.abort();
@@ -502,42 +589,54 @@ class VoiceAdapterController {
       }
       this.recognition = null;
     }
-    if (this.mediaRecorder && this.mediaRecorder.state !== 'inactive') {
-      try {
-        this.mediaRecorder.stop();
-      } catch {
-        // ignore
-      }
+    if (this.captureStopFn) {
+      const stop = this.captureStopFn;
+      this.captureStopFn = null;
+      stop(false, false);
+    } else {
+      this.cleanupCaptureResources();
     }
-    this.cleanupVadResources();
   }
 
-  /**
-   * Starts microphone capture using Sarvam Saaras STT (with automatic Web Audio VAD
-   * silence detection!) or Web Speech API (Zero-Key).
-   */
+  finishSarvamRecordingNow(): void {
+    if (this.captureStopFn) {
+      const stop = this.captureStopFn;
+      this.captureStopFn = null;
+      stop(true, false);
+    }
+  }
+
   async startListening(language: SupportedLanguage, callbacks: ListenCallbacks): Promise<void> {
     this.stopSpeaking();
     this.stopWakeListener();
     this.stopListening();
-    this.discardCurrentRecording = false;
 
     if (
       this.getActiveMode() === 'sarvam' &&
       typeof navigator !== 'undefined' &&
       navigator.mediaDevices
     ) {
-      const started = await this.startSarvamRecordingWithVad(language, callbacks);
+      const started = await this.startSarvamWavCaptureWithVad(language, callbacks);
       if (started) return;
     }
 
     this.startBrowserRecognition(language, callbacks);
   }
 
-  private async startSarvamRecordingWithVad(
+  /**
+   * Captures microphone PCM directly via Web Audio, encodes to 16kHz mono audio/wav
+   * (100% compatible with Sarvam Saaras v3 on Vercel & Docker), and runs minimum-tracking
+   * adaptive VAD so user NEVER has to press Stop!
+   */
+  private async startSarvamWavCaptureWithVad(
     language: SupportedLanguage,
     callbacks: ListenCallbacks
   ): Promise<boolean> {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return false;
+
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -547,179 +646,163 @@ class VoiceAdapterController {
         },
       });
       this.mediaStream = stream;
-      this.recordedChunks = [];
+
+      const audioCtx = new AudioCtx();
+      if (audioCtx.state === 'suspended') {
+        await audioCtx.resume().catch(() => {});
+      }
+      this.captureAudioCtx = audioCtx;
+
+      const source = audioCtx.createMediaStreamSource(stream);
+      const processor = audioCtx.createScriptProcessor(4096, 1, 1);
+      // Connect through zero-gain node so ScriptProcessor fires without audible loopback echo!
+      const muteGain = audioCtx.createGain();
+      muteGain.gain.value = 0;
+
+      source.connect(processor);
+      processor.connect(muteGain);
+      muteGain.connect(audioCtx.destination);
+
+      this.captureSource = source;
+      this.captureProcessor = processor;
+
+      const pcmChunks: Float32Array[] = [];
       const startedAt = Date.now();
+      let stopped = false;
 
-      const mimeType = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-        ? 'audio/webm;codecs=opus'
-        : 'audio/webm';
-      const recorder = new MediaRecorder(stream, { mimeType });
-      this.mediaRecorder = recorder;
-
-      // Real-time Web Audio VAD (Voice Activity Detection) so user NEVER clicks Stop!
+      // Sensitive minimum-tracking adaptive noise floor (works on quiet laptop mics AND noisy rooms)
+      const MIN_SPEECH_RMS = 0.011;
+      const SILENCE_AFTER_SPEECH_MS = 1200;
+      const NO_SPEECH_TIMEOUT_MS = 6200;
+      let noiseFloor = 0.008;
       let speechDetected = false;
       let speechStartTime = 0;
       let lastSpeechTime = 0;
-      let timedOutSilent = false;
 
-      const AudioCtx =
-        window.AudioContext ||
-        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      const finalize = (sendAudio: boolean, wasSilent = false) => {
+        if (stopped) return;
+        stopped = true;
+        const sampleRate = audioCtx.sampleRate || 48000;
+        const captured = pcmChunks.slice();
+        this.cleanupCaptureResources();
+        callbacks.onLevel?.(0);
 
-      if (AudioCtx) {
-        const audioCtx = new AudioCtx();
-        this.vadAudioCtx = audioCtx;
-        const source = audioCtx.createMediaStreamSource(stream);
-        const analyser = audioCtx.createAnalyser();
-        analyser.fftSize = 512;
-        source.connect(analyser);
-
-        const timeData = new Uint8Array(analyser.fftSize);
-        const BASE_SPEECH_RMS = 0.024;
-        const SILENCE_AFTER_SPEECH_MS = 1150;
-        const NO_SPEECH_TIMEOUT_MS = 5800;
-        const CALIBRATION_MS = 240;
-        let ambientSamples = 0;
-        let ambientSum = 0;
-        let dynamicThreshold = BASE_SPEECH_RMS;
-
-        this.vadPollTimer = window.setInterval(() => {
-          if (recorder.state !== 'recording') return;
-          analyser.getByteTimeDomainData(timeData);
-          let sumSq = 0;
-          for (let i = 0; i < timeData.length; i++) {
-            const norm = (timeData[i] - 128) / 128;
-            sumSq += norm * norm;
-          }
-          const rms = Math.sqrt(sumSq / timeData.length);
-          const now = Date.now();
-
-          // Adaptive ambient noise-floor calibration (prevents over-capturing background chatter per Baughan et al., CHI 2023)
-          if (now - startedAt < CALIBRATION_MS) {
-            ambientSum += rms;
-            ambientSamples += 1;
-            const avgNoise = ambientSum / Math.max(1, ambientSamples);
-            dynamicThreshold = Math.max(BASE_SPEECH_RMS, Math.min(0.085, avgNoise * 2.15));
-            return;
-          }
-
-          if (rms >= dynamicThreshold) {
-            if (!speechDetected) {
-              speechDetected = true;
-              speechStartTime = now;
-              callbacks.onSpeechDetected?.();
-              callbacks.onInterim?.('Listening to you...');
-            }
-            lastSpeechTime = now;
-          } else if (speechDetected) {
-            const spokenFor = now - speechStartTime;
-            const silentFor = now - lastSpeechTime;
-            if (spokenFor >= 280 && silentFor >= SILENCE_AFTER_SPEECH_MS) {
-              callbacks.onInterim?.('Pause detected — understanding...');
-              this.finishSarvamRecordingNow();
-            }
-          } else if (now - startedAt >= NO_SPEECH_TIMEOUT_MS) {
-            // Worker stayed quiet for ~6 seconds -> trigger natural silence prompt!
-            timedOutSilent = true;
-            this.discardCurrentRecording = true;
-            this.finishSarvamRecordingNow();
-          }
-        }, 60);
-      }
-
-      recorder.ondataavailable = (ev) => {
-        if (ev.data.size > 0) this.recordedChunks.push(ev.data);
-      };
-
-      recorder.onstop = async () => {
-        const wasDiscarded = this.discardCurrentRecording;
-        const wasSilentTimeout = timedOutSilent;
-        this.cleanupVadResources();
-
-        if (wasSilentTimeout) {
+        if (wasSilent) {
           callbacks.onEnd?.();
           callbacks.onNoSpeech?.();
           return;
         }
-        if (wasDiscarded) {
+        if (!sendAudio || captured.length === 0) {
           callbacks.onEnd?.();
           return;
         }
 
-        const blob = new Blob(this.recordedChunks, { type: mimeType });
-        if (blob.size < 600) {
+        const wavBlob = encodePcmToWav16k(captured, sampleRate);
+        if (wavBlob.size < 1200) {
           callbacks.onEnd?.();
           callbacks.onNoSpeech?.();
           return;
         }
 
         callbacks.onInterim?.('Transcribing with Sarvam Saaras...');
-        try {
-          const form = new FormData();
-          form.append('audio', blob, 'utterance.webm');
-          form.append('language_code', language);
-          form.append('mode', 'codemix');
-          const headers: Record<string, string> = {};
-          if (this.sessionSarvamKey) {
-            headers['x-sarvam-key'] = this.sessionSarvamKey;
-          }
+        void (async () => {
+          try {
+            const form = new FormData();
+            form.append('audio', wavBlob, 'utterance.wav');
+            form.append('language_code', language);
+            form.append('mode', 'codemix');
+            const headers: Record<string, string> = {};
+            if (this.sessionSarvamKey) {
+              headers['x-sarvam-key'] = this.sessionSarvamKey;
+            }
 
-          const res = await fetch('/api/voice/stt', { method: 'POST', headers, body: form });
-          const data = (await res.json()) as {
-            ok?: boolean;
-            transcript?: string;
-            confidence?: number;
-            latencyMs?: number;
-          };
+            const res = await fetch('/api/voice/stt', { method: 'POST', headers, body: form });
+            const data = (await res.json()) as {
+              ok?: boolean;
+              transcript?: string;
+              confidence?: number;
+              latencyMs?: number;
+              message?: string;
+            };
 
-          if (data.ok && data.transcript && data.transcript.trim()) {
-            callbacks.onFinal({
-              transcript: data.transcript.trim(),
-              confidence: data.confidence ?? 0.92,
-              latencyMs: data.latencyMs ?? Date.now() - startedAt,
-              provider: 'sarvam',
-            });
-          } else if (data.ok && !data.transcript?.trim()) {
-            callbacks.onNoSpeech?.();
-          } else {
-            callbacks.onError?.('Sarvam STT unavailable — try typing or Browser Zero-Key mode.');
+            if (data.ok && data.transcript && data.transcript.trim()) {
+              callbacks.onFinal({
+                transcript: data.transcript.trim(),
+                confidence: data.confidence ?? 0.92,
+                latencyMs: data.latencyMs ?? Date.now() - startedAt,
+                provider: 'sarvam',
+              });
+            } else if (data.ok && !data.transcript?.trim()) {
+              callbacks.onNoSpeech?.();
+            } else {
+              callbacks.onError?.(
+                data.message
+                  ? `Sarvam STT notice: ${data.message.slice(0, 110)}`
+                  : 'Sarvam STT unavailable — try speaking again or use Browser Voice mode.'
+              );
+            }
+          } catch {
+            callbacks.onError?.('Voice upload failed — check connection or type below.');
+          } finally {
+            callbacks.onEnd?.();
           }
-        } catch {
-          callbacks.onError?.('Voice upload failed — type below or retry.');
-        } finally {
-          callbacks.onEnd?.();
+        })();
+      };
+
+      this.captureStopFn = finalize;
+
+      processor.onaudioprocess = (ev) => {
+        if (stopped) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const copy = new Float32Array(input.length);
+        let sumSq = 0;
+        for (let i = 0; i < input.length; i++) {
+          const v = input[i];
+          copy[i] = v;
+          sumSq += v * v;
+        }
+        pcmChunks.push(copy);
+
+        const rms = Math.sqrt(sumSq / input.length);
+        const visualLevel = Math.min(1, rms * 14);
+        callbacks.onLevel?.(visualLevel);
+
+        const now = Date.now();
+        // Track only quiet frames for ambient noise floor so speech never poisons threshold!
+        if (!speechDetected && rms < noiseFloor * 1.5) {
+          noiseFloor = noiseFloor * 0.85 + rms * 0.15;
+        }
+        const threshold = Math.max(MIN_SPEECH_RMS, Math.min(0.045, noiseFloor * 2.3));
+
+        if (rms >= threshold) {
+          if (!speechDetected) {
+            speechDetected = true;
+            speechStartTime = now;
+            callbacks.onSpeechDetected?.();
+            callbacks.onInterim?.('Hearing you...');
+          }
+          lastSpeechTime = now;
+        } else if (speechDetected) {
+          const spokenFor = now - speechStartTime;
+          const silentFor = now - lastSpeechTime;
+          if (spokenFor >= 220 && silentFor >= SILENCE_AFTER_SPEECH_MS) {
+            callbacks.onInterim?.('Pause detected — understanding...');
+            finalize(true, false);
+          }
+        } else if (now - startedAt >= NO_SPEECH_TIMEOUT_MS) {
+          finalize(false, true);
         }
       };
 
-      recorder.start();
       // Hard max safety cap (10 seconds per continuous turn)
-      this.recordStopTimer = window.setTimeout(() => {
-        if (recorder.state === 'recording') {
-          this.finishSarvamRecordingNow();
-        }
+      this.recordMaxTimer = window.setTimeout(() => {
+        finalize(speechDetected, !speechDetected);
       }, 10000);
+
       return true;
     } catch {
-      this.cleanupVadResources();
+      this.cleanupCaptureResources();
       return false;
-    }
-  }
-
-  finishSarvamRecordingNow(): void {
-    if (this.vadPollTimer !== null) {
-      window.clearInterval(this.vadPollTimer);
-      this.vadPollTimer = null;
-    }
-    if (this.recordStopTimer !== null) {
-      window.clearTimeout(this.recordStopTimer);
-      this.recordStopTimer = null;
-    }
-    if (this.mediaRecorder && this.mediaRecorder.state === 'recording') {
-      try {
-        this.mediaRecorder.stop();
-      } catch {
-        // ignore
-      }
     }
   }
 

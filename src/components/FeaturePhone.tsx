@@ -37,6 +37,7 @@ interface FeaturePhoneProps {
   isSpeaking: boolean;
   isChecking: boolean;
   interimText: string;
+  micLevel: number;
   micNotice: string | null;
   callSeconds: number;
   voiceMode: VoiceProviderMode;
@@ -116,6 +117,7 @@ export function FeaturePhone({
   isSpeaking,
   isChecking,
   interimText,
+  micLevel,
   micNotice,
   callSeconds,
   voiceMode,
@@ -571,6 +573,22 @@ export function FeaturePhone({
                   <div className="mt-1.5">
                     <VoiceWaveform mode={waveMode} noisy={callState.noisyLine} />
                   </div>
+
+                  {isListening && (
+                    <div className="mt-1.5 flex items-center gap-2">
+                      <span className="text-[10px] font-bold text-[var(--ink-secondary)]">Mic</span>
+                      <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--surface-elevated)]">
+                        <div
+                          className="h-full rounded-full bg-[var(--brand-marigold)] transition-transform duration-75"
+                          style={{
+                            width: '100%',
+                            transform: `scaleX(${Math.max(0.04, micLevel)})`,
+                            transformOrigin: 'left',
+                          }}
+                        />
+                      </div>
+                    </div>
+                  )}
 
                   {interimText && (
                     <p className="font-script mt-1 text-center text-xs font-medium text-amber-800">

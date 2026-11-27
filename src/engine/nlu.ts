@@ -474,12 +474,12 @@ export function detectWakeActionLocal(transcript: string): UnderstandResult {
   else if (/unknown|नया|अंजान/.test(lower)) callerId = 'unknown';
 
   const startPatterns = [
-    /mazdoori|majduri|majuri|मज़दूरी|मजदूरी|मजुरी/i,
+    /mazdoori|majduri|majdoori|majuri|majburi|madhuri|masuri|मज़दूरी|मजदूरी|मजुरी|मजबूरी|माधुरी/i,
     /saathi|sathi|साथी/i,
-    /shuru|शुरू|चालू|chalu|start|begin|open|launch/i,
+    /shuru|शुरू|शुरु|चालू|chalu|start|begin|open|launch/i,
     /missed\s*call|मिस्ड\s*कॉल|call\s*laga|कॉल\s*लगा|फोन\s*लगा|helpline/i,
     /mgnrega|nrega|मनरेगा|नरेगा/i,
-    /mera\s*paisa|मेरा\s*पैसा|माझे\s*पैसे|wage\s*status/i,
+    /mera\s*paisa|मेरा\s*पैसा|माझे\s*पैसे|wage\s*status|payment\s*status/i,
   ];
 
   const shouldStart = Boolean(callerId) || startPatterns.some((rx) => rx.test(text));

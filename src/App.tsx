@@ -57,6 +57,7 @@ export default function App() {
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
   const [interimText, setInterimText] = useState('');
+  const [micLevel, setMicLevel] = useState(0);
   const [micNotice, setMicNotice] = useState<string | null>(null);
   const [callSeconds, setCallSeconds] = useState(0);
   const [lastTtsMeta, setLastTtsMeta] = useState<{
@@ -92,6 +93,8 @@ export default function App() {
   // Live refs for timers & async callbacks
   const callStateRef = useRef(callState);
   callStateRef.current = callState;
+  const selectedCallerPhoneRef = useRef(selectedCallerPhone);
+  selectedCallerPhoneRef.current = selectedCallerPhone;
   const casesRef = useRef(cases);
   casesRef.current = cases;
   const handsFreeRef = useRef(handsFreeEnabled);
@@ -356,8 +359,10 @@ export default function App() {
 
     void voiceAdapter.startListening(callStateRef.current.language, {
       onInterim: (partial) => setInterimText(partial),
+      onLevel: (lvl) => setMicLevel(lvl),
       onNoSpeech: () => {
         setIsListening(false);
+        setMicLevel(0);
         setInterimText('');
         if (handsFreeRef.current && !walkthroughRunningRef.current) {
           const res = handleSilenceTimeout(callStateRef.current, casesRef.current);
@@ -366,14 +371,17 @@ export default function App() {
       },
       onFinal: ({ transcript, confidence, latencyMs }) => {
         setIsListening(false);
+        setMicLevel(0);
         setInterimText('');
         void submitWorkerUtterance(transcript, confidence, latencyMs);
       },
       onError: (msg) => {
+        setMicLevel(0);
         setMicNotice(msg);
       },
       onEnd: () => {
         setIsListening(false);
+        setMicLevel(0);
       },
     });
   }, [submitWorkerUtterance]);
@@ -477,18 +485,27 @@ export default function App() {
         if (wakeProcessingRef.current) return;
         wakeProcessingRef.current = true;
         setWakeInterim(phrase);
-        setHandsFreeStatus(`Heard “${phrase}” · Checking with AI...`);
 
         try {
-          const aiResult =
-            voiceAdapter.getActiveMode() === 'sarvam'
-              ? await voiceAdapter.understandWithGenAI(phrase, 'IDLE', callStateRef.current.language)
-              : null;
-          const decision = aiResult ?? detectWakeActionLocal(phrase);
+          // Fast-path local match first so "Mazdoori Saathi shuru kar" / "Start Mazdoori Saathi" launches in < 5ms!
+          const localDecision = detectWakeActionLocal(phrase);
+          let decision = localDecision;
+
+          if (decision.action !== 'start_call' && voiceAdapter.getActiveMode() === 'sarvam') {
+            setHandsFreeStatus(`Heard “${phrase}” · Checking with Sarvam GenAI...`);
+            const aiResult = await voiceAdapter.understandWithGenAI(
+              phrase,
+              'IDLE',
+              callStateRef.current.language
+            );
+            if (aiResult) {
+              decision = aiResult;
+            }
+          }
 
           if (decision.action === 'start_call') {
             const matchedPhone = resolveCallerPhoneFromId(decision.callerId);
-            const phoneToDial = matchedPhone ?? selectedCallerPhone;
+            const phoneToDial = matchedPhone ?? selectedCallerPhoneRef.current;
             if (matchedPhone) {
               setSelectedCallerPhone(matchedPhone);
             }
@@ -502,7 +519,7 @@ export default function App() {
         } finally {
           window.setTimeout(() => {
             wakeProcessingRef.current = false;
-          }, 900);
+          }, 800);
         }
       },
       onError: (msg) => {
@@ -518,28 +535,16 @@ export default function App() {
     return () => {
       voiceAdapter.stopWakeListener();
     };
-  }, [
-    callState.phase,
-    handsFreeEnabled,
-    isSpeaking,
-    selectedCallerPhone,
-    startMissedCall,
-    walkthroughRunning,
-  ]);
+  }, [callState.phase, handsFreeEnabled, isSpeaking, startMissedCall, walkthroughRunning]);
 
-  const handleToggleHandsFree = useCallback(async () => {
+  const handleToggleHandsFree = useCallback(() => {
     if (handsFreeRef.current) {
       setHandsFreeEnabled(false);
       voiceAdapter.stopWakeListener();
       voiceAdapter.stopListening();
       setIsListening(false);
+      setMicLevel(0);
       setWakeInterim('');
-      return;
-    }
-
-    const granted = await voiceAdapter.requestMicPermissionOnce();
-    if (!granted) {
-      setMicNotice('Please allow microphone access in Chrome/Edge to use Hands-Free Voice.');
       return;
     }
 
@@ -547,7 +552,6 @@ export default function App() {
     setHandsFreeEnabled(true);
     handsFreeRef.current = true;
 
-    // If user enables hands-free while already inside an active call, auto-open mic right away!
     const phase = callStateRef.current.phase;
     const alreadyInCall =
       phase !== 'IDLE' &&
@@ -944,6 +948,7 @@ export default function App() {
               isSpeaking={isSpeaking}
               isChecking={isChecking}
               interimText={interimText}
+              micLevel={micLevel}
               micNotice={micNotice}
               callSeconds={callSeconds}
               voiceMode={voiceMode}
