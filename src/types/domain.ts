@@ -130,6 +130,7 @@ export interface NluResult {
   noisyDegraded: boolean;
   latencyMs: number;
   nluSource?: 'gemini-genai' | 'sarvam-genai' | 'local-rules';
+  modelName?: string;
 }
 
 export interface UnderstandResult {

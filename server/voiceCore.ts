@@ -4,26 +4,39 @@ export const DEFAULT_STT_MODEL = process.env.SARVAM_STT_MODEL || 'saaras:v3';
 export const DEFAULT_TTS_MODEL = process.env.SARVAM_TTS_MODEL || 'bulbul:v3';
 export const DEFAULT_TTS_SPEAKER = process.env.SARVAM_TTS_SPEAKER || 'ritu';
 export const DEFAULT_LLM_MODEL = process.env.SARVAM_LLM_MODEL || 'sarvam-105b-conversations';
-export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-4-hydrogen';
+export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-3.6-flash';
 
 export function resolveGeminiKey(): string {
-  const k = (process.env.GEMINI_API_KEY || '').trim();
+  const k = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
   if (k && k !== 'your_gemini_api_key_here') return k;
   return '';
+}
+
+function resolveThinkingLevelForModel(model: string, preferFast: boolean): 'minimal' | 'low' {
+  const supportsMinimal =
+    model.includes('3.6-flash') ||
+    model.includes('3.5-flash-lite') ||
+    model.includes('3.1-flash-lite') ||
+    model.includes('3-flash-preview');
+  if (preferFast && supportsMinimal) return 'minimal';
+  return 'low';
 }
 
 async function callGeminiText(
   systemPrompt: string,
   userPrompt: string,
-  opts: { thinkingLevel?: 'low' | 'medium'; timeoutMs: number }
+  opts: { preferFast?: boolean; models?: string[]; timeoutMs: number }
 ): Promise<{ text: string; model: string } | null> {
   const apiKey = resolveGeminiKey();
   if (!apiKey) return null;
 
-  // Prefer user's configured Gemini model (default: Gemini 4 Hydrogen), gracefully falling back to 3.8 Flash / 3.5 Flash-Lite
-  const modelsToTry = [DEFAULT_GEMINI_MODEL, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'].filter(
-    (m, i, arr) => arr.indexOf(m) === i
-  );
+  const baseOrder = opts.models ?? [
+    DEFAULT_GEMINI_MODEL,
+    'gemini-3.6-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+  ];
+  const modelsToTry = baseOrder.filter((m, i, arr) => Boolean(m) && arr.indexOf(m) === i);
 
   for (const model of modelsToTry) {
     const controller = new AbortController();
@@ -41,17 +54,15 @@ async function callGeminiText(
           input: userPrompt,
           store: false,
           generation_config: {
-            thinking_level: opts.thinkingLevel ?? 'low',
+            thinking_level: resolveThinkingLevelForModel(model, opts.preferFast ?? true),
           },
         }),
         signal: controller.signal,
       });
       clearTimeout(timeout);
       if (!res.ok) {
-        if (res.status === 400 || res.status === 403 || res.status === 404) {
-          continue;
-        }
-        return null;
+        // Resiliently fall through to the next Gemini model on ANY 4xx/5xx (400, 403, 404, 429 rate-limit, 503 high-demand)
+        continue;
       }
       const data = (await res.json()) as {
         steps?: Array<{
@@ -69,6 +80,7 @@ async function callGeminiText(
       if (text) return { text, model };
     } catch {
       clearTimeout(timeout);
+      continue;
     }
   }
   return null;
@@ -254,11 +266,12 @@ export async function runUnderstandRequest(params: {
     };
   };
 
-  // 1. Prefer Gemini 4 Hydrogen for fast, accurate JSON intent routing when GEMINI_API_KEY is configured
+  // 1. Prefer Gemini 3.5 Flash-Lite / 3.6 Flash for ultra-fast JSON intent routing when GEMINI_API_KEY is configured
   if (hasGemini) {
     const gem = await callGeminiText(UNDERSTAND_SYSTEM_PROMPT, understandUserPrompt, {
-      thinkingLevel: 'low',
-      timeoutMs: 4500,
+      preferFast: true,
+      models: ['gemini-3.5-flash-lite', DEFAULT_GEMINI_MODEL, 'gemini-3.6-flash'],
+      timeoutMs: 4000,
     });
     if (gem?.text) {
       const parsed = parseStructuredJson(gem.text);
@@ -433,15 +446,17 @@ export async function runConverseRequest(params: {
   const sanitizeReply = (text: string) =>
     text
       .replace(/[*_#`"]/g, '')
+      .replace(/\s*\n+\s*/g, ' ')
       .replace(/\b(fto|muster\s*roll|pfms|neft)\b/gi, 'सरकारी रिकॉर्ड')
       .replace(/\b\d{9,16}\b/g, '')
       .trim();
 
-  // 1. Prefer Gemini 4 Hydrogen (or configured Gemini 4 model) when GEMINI_API_KEY is configured
+  // 1. Prefer Gemini 3.6 Flash (with automatic 3.5 Flash-Lite / 4 Hydrogen fallback) when GEMINI_API_KEY is configured
   if (hasGemini) {
     const gem = await callGeminiText(HUMAN_DIDI_SYSTEM_PROMPT, userPrompt, {
-      thinkingLevel: 'low',
-      timeoutMs: 6500,
+      preferFast: true,
+      models: [DEFAULT_GEMINI_MODEL, 'gemini-3.6-flash', 'gemini-3.5-flash-lite', 'gemini-4-hydrogen'],
+      timeoutMs: 5500,
     });
     if (gem?.text) {
       const cleaned = sanitizeReply(gem.text);

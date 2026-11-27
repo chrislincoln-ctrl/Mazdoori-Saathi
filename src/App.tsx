@@ -479,6 +479,7 @@ export default function App() {
                   confidence: 0.95,
                   latencyMs: human.latencyMs,
                   nluSource: human.provider,
+                  modelName: human.model,
                 },
                 transcript: [
                   ...callStateRef.current.transcript,

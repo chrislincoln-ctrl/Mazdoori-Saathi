@@ -262,7 +262,12 @@ class VoiceAdapterController {
       fyDaysUsed?: number;
       fyDaysEntitlement?: number;
     };
-  }): Promise<{ reply: string; latencyMs: number; provider: 'gemini-genai' | 'sarvam-genai' } | null> {
+  }): Promise<{
+    reply: string;
+    latencyMs: number;
+    provider: 'gemini-genai' | 'sarvam-genai';
+    model?: string;
+  } | null> {
     if (this.getActiveMode() !== 'sarvam' && !this.serverGeminiConfigured) return null;
     try {
       const controller = new AbortController();
@@ -284,12 +289,14 @@ class VoiceAdapterController {
         reply?: string;
         latencyMs?: number;
         provider?: string;
+        model?: string;
       };
       if (!data.ok || !data.reply) return null;
       return {
         reply: data.reply,
         latencyMs: data.latencyMs ?? 450,
         provider: data.provider === 'gemini-genai' ? 'gemini-genai' : 'sarvam-genai',
+        model: data.model,
       };
     } catch {
       return null;
