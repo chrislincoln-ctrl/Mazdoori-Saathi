@@ -1,10 +1,10 @@
 const SARVAM_BASE = 'https://api.sarvam.ai';
-const GEMINI_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1/interactions';
 export const DEFAULT_STT_MODEL = process.env.SARVAM_STT_MODEL || 'saaras:v3';
 export const DEFAULT_TTS_MODEL = process.env.SARVAM_TTS_MODEL || 'bulbul:v3';
 export const DEFAULT_TTS_SPEAKER = process.env.SARVAM_TTS_SPEAKER || 'ritu';
 export const DEFAULT_LLM_MODEL = process.env.SARVAM_LLM_MODEL || 'sarvam-105b-conversations';
-export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-2.5-flash';
+export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-4-hydrogen';
 
 export function resolveGeminiKey(): string {
   const k = (process.env.GEMINI_API_KEY || '').trim();
@@ -15,42 +15,63 @@ export function resolveGeminiKey(): string {
 async function callGeminiText(
   systemPrompt: string,
   userPrompt: string,
-  opts: { temperature: number; maxTokens: number; timeoutMs: number }
+  opts: { thinkingLevel?: 'low' | 'medium'; timeoutMs: number }
 ): Promise<{ text: string; model: string } | null> {
   const apiKey = resolveGeminiKey();
   if (!apiKey) return null;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), opts.timeoutMs);
-  try {
-    const res = await fetch(
-      `${GEMINI_BASE}/models/${encodeURIComponent(DEFAULT_GEMINI_MODEL)}:generateContent?key=${encodeURIComponent(apiKey)}`,
-      {
+  // Prefer user's configured Gemini model (default: Gemini 4 Hydrogen), gracefully falling back to 3.8 Flash / 3.5 Flash-Lite
+  const modelsToTry = [DEFAULT_GEMINI_MODEL, 'gemini-4-hydrogen', 'gemini-3.8-flash', 'gemini-3.5-flash-lite'].filter(
+    (m, i, arr) => arr.indexOf(m) === i
+  );
+
+  for (const model of modelsToTry) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), opts.timeoutMs);
+    try {
+      const res = await fetch(GEMINI_INTERACTIONS_URL, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
-          generationConfig: {
-            temperature: opts.temperature,
-            maxOutputTokens: opts.maxTokens,
-            thinkingConfig: { thinkingBudget: 0 },
+          model,
+          system_instruction: systemPrompt,
+          input: userPrompt,
+          store: false,
+          generation_config: {
+            thinking_level: opts.thinkingLevel ?? 'low',
           },
         }),
         signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        if (res.status === 400 || res.status === 403 || res.status === 404) {
+          continue;
+        }
+        return null;
       }
-    );
-    clearTimeout(timeout);
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('').trim() || '';
-    return text ? { text, model: DEFAULT_GEMINI_MODEL } : null;
-  } catch {
-    clearTimeout(timeout);
-    return null;
+      const data = (await res.json()) as {
+        steps?: Array<{
+          type?: string;
+          content?: Array<{ type?: string; text?: string }>;
+        }>;
+      };
+      const text = (data.steps ?? [])
+        .filter((s) => s.type === 'model_output')
+        .flatMap((s) => s.content ?? [])
+        .filter((c) => c.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text || '')
+        .join('')
+        .trim();
+      if (text) return { text, model };
+    } catch {
+      clearTimeout(timeout);
+    }
   }
+  return null;
 }
 
 // Lightweight in-memory TTS audio cache (cuts repeated prompt latency from ~1.2s -> <20ms and saves ~80% TTS cost)
@@ -233,12 +254,11 @@ export async function runUnderstandRequest(params: {
     };
   };
 
-  // 1. Prefer Gemini 2.5 Flash for ultra-fast JSON intent routing when GEMINI_API_KEY is configured
+  // 1. Prefer Gemini 4 Hydrogen for fast, accurate JSON intent routing when GEMINI_API_KEY is configured
   if (hasGemini) {
     const gem = await callGeminiText(UNDERSTAND_SYSTEM_PROMPT, understandUserPrompt, {
-      temperature: 0,
-      maxTokens: 220,
-      timeoutMs: 4000,
+      thinkingLevel: 'low',
+      timeoutMs: 4500,
     });
     if (gem?.text) {
       const parsed = parseStructuredJson(gem.text);
@@ -417,12 +437,11 @@ export async function runConverseRequest(params: {
       .replace(/\b\d{9,16}\b/g, '')
       .trim();
 
-  // 1. Prefer Gemini 2.5 Flash when GEMINI_API_KEY is configured (faster & richer Indian conversational reasoning)
+  // 1. Prefer Gemini 4 Hydrogen (or configured Gemini 4 model) when GEMINI_API_KEY is configured
   if (hasGemini) {
     const gem = await callGeminiText(HUMAN_DIDI_SYSTEM_PROMPT, userPrompt, {
-      temperature: 0.35,
-      maxTokens: 240,
-      timeoutMs: 6000,
+      thinkingLevel: 'low',
+      timeoutMs: 6500,
     });
     if (gem?.text) {
       const cleaned = sanitizeReply(gem.text);

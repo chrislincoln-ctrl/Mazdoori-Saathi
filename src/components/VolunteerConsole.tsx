@@ -582,7 +582,7 @@ export function VolunteerConsole({
                 <p className="mt-0.5 text-[11px] font-semibold text-[var(--brand-green)]">
                   Brain:{' '}
                   {callState.lastNlu.nluSource === 'gemini-genai'
-                    ? 'Gemini 2.5 Flash'
+                    ? 'Gemini 4 Hydrogen'
                     : callState.lastNlu.nluSource === 'sarvam-genai'
                       ? 'Sarvam GenAI Router'
                       : 'Deterministic Rules'}
