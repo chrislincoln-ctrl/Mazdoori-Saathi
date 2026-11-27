@@ -125,6 +125,7 @@ function encodePcmToWav16k(chunks: Float32Array[], inputSampleRate: number): Blo
  */
 class VoiceAdapterController {
   private currentAudio: HTMLAudioElement | null = null;
+  private currentAudioUrl: string | null = null;
   private fallbackTimer: number | null = null;
   private recognition: BrowserSpeechRecognition | null = null;
 
@@ -246,12 +247,21 @@ class VoiceAdapterController {
       openCaseId?: string | null;
       volunteerName?: string;
       delayCompensationRupees?: number;
+      workProjectName?: string;
+      workCode?: string;
+      dailyWageRate?: number;
+      worksiteSupervisor?: string;
+      gramRozgarSevak?: string;
+      implementingAgency?: string;
+      bankBranchName?: string;
+      fyDaysUsed?: number;
+      fyDaysEntitlement?: number;
     };
   }): Promise<{ reply: string; latencyMs: number } | null> {
     if (this.getActiveMode() !== 'sarvam') return null;
     try {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 4500);
+      const timeout = window.setTimeout(() => controller.abort(), 8500);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.sessionSarvamKey) {
         headers['x-sarvam-key'] = this.sessionSarvamKey;
@@ -330,9 +340,15 @@ class VoiceAdapterController {
   stopSpeaking(): void {
     this.speechGenerationId += 1;
     if (this.currentAudio) {
+      this.currentAudio.onended = null;
+      this.currentAudio.onerror = null;
       this.currentAudio.pause();
       this.currentAudio.src = '';
       this.currentAudio = null;
+    }
+    if (this.currentAudioUrl) {
+      URL.revokeObjectURL(this.currentAudioUrl);
+      this.currentAudioUrl = null;
     }
     if (this.fallbackTimer !== null) {
       window.clearTimeout(this.fallbackTimer);
@@ -383,7 +399,8 @@ class VoiceAdapterController {
         callbacks?.onMeta?.({ provider: 'sarvam', cached: true, latencyMs: 3 });
       } else {
         const controller = new AbortController();
-        const timeout = window.setTimeout(() => controller.abort(), 5500);
+        // Allow up to 11s for long Sarvam Bulbul audio synthesis so playback never aborts mid-fetch
+        const timeout = window.setTimeout(() => controller.abort(), 11000);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (this.sessionSarvamKey) {
           headers['x-sarvam-key'] = this.sessionSarvamKey;
@@ -420,12 +437,29 @@ class VoiceAdapterController {
 
       if (!audioBase64) return false;
 
+      // Decode base64 WAV into a binary Blob URL (far more reliable & faster than huge data: URIs)
+      const binaryStr = window.atob(audioBase64);
+      const bytes = new Uint8Array(binaryStr.length);
+      for (let i = 0; i < binaryStr.length; i++) {
+        bytes[i] = binaryStr.charCodeAt(i);
+      }
+      const audioBlob = new Blob([bytes], { type: mimeType || 'audio/wav' });
+      const blobUrl = URL.createObjectURL(audioBlob);
+      this.currentAudioUrl = blobUrl;
+
       return await new Promise<boolean>((resolve) => {
-        const audio = new Audio(`data:${mimeType};base64,${audioBase64}`);
+        const audio = new Audio(blobUrl);
         this.currentAudio = audio;
+        const releaseUrl = () => {
+          if (this.currentAudioUrl === blobUrl) {
+            URL.revokeObjectURL(blobUrl);
+            this.currentAudioUrl = null;
+          }
+        };
         audio.onplay = () => callbacks?.onStart?.();
         audio.onended = () => {
           if (this.currentAudio === audio) this.currentAudio = null;
+          releaseUrl();
           if (genId === this.speechGenerationId) {
             callbacks?.onEnd?.();
           }
@@ -433,10 +467,12 @@ class VoiceAdapterController {
         };
         audio.onerror = () => {
           if (this.currentAudio === audio) this.currentAudio = null;
+          releaseUrl();
           resolve(false);
         };
         void audio.play().catch(() => {
-          this.currentAudio = null;
+          if (this.currentAudio === audio) this.currentAudio = null;
+          releaseUrl();
           resolve(false);
         });
       });
@@ -505,8 +541,24 @@ class VoiceAdapterController {
       utterance.onend = done;
       utterance.onerror = done;
 
-      const maxWaitMs = Math.max(2500, text.length * 85);
-      this.fallbackTimer = window.setTimeout(done, maxWaitMs);
+      // Chrome speechSynthesis freezes after ~14s on long utterances; keep a generous watchdog
+      // and periodic resume() heartbeat so browser TTS fallback never stalls mid-sentence.
+      const maxWaitMs = Math.max(4500, text.length * 110);
+      const heartbeat = window.setInterval(() => {
+        if (synth.speaking && !synth.paused) {
+          synth.pause();
+          synth.resume();
+        }
+      }, 9500);
+
+      const originalDone = done;
+      const cleanDone = () => {
+        window.clearInterval(heartbeat);
+        originalDone();
+      };
+      utterance.onend = cleanDone;
+      utterance.onerror = cleanDone;
+      this.fallbackTimer = window.setTimeout(cleanDone, maxWaitMs);
 
       callbacks?.onMeta?.({ provider: 'browser', cached: false, latencyMs: 12 });
       callbacks?.onStart?.();
@@ -761,10 +813,10 @@ class VoiceAdapterController {
       const startedAt = Date.now();
       let stopped = false;
 
-      // Snappy minimum-tracking adaptive floor (780ms trailing pause -> ~420ms faster response!)
+      // Snappy minimum-tracking adaptive floor with patient 9s no-speech wait (never cuts off thinking callers!)
       const MIN_SPEECH_RMS = 0.011;
-      const SILENCE_AFTER_SPEECH_MS = 780;
-      const NO_SPEECH_TIMEOUT_MS = 6200;
+      const SILENCE_AFTER_SPEECH_MS = 820;
+      const NO_SPEECH_TIMEOUT_MS = 9000;
       let noiseFloor = 0.008;
       let speechDetected = false;
       let speechStartTime = 0;

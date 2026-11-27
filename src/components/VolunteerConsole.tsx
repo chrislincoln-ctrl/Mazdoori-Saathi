@@ -2,11 +2,14 @@ import { AnimatePresence, motion } from 'framer-motion';
 import {
   Activity,
   BookOpenCheck,
+  Building2,
   CheckCircle2,
   ClipboardCheck,
   Clock,
   Copy,
   FileWarning,
+  HardHat,
+  Landmark,
   Languages,
   Lock,
   PhoneForwarded,
@@ -189,6 +192,78 @@ export function VolunteerConsole({
           </div>
         </div>
       </div>
+
+      {/* Active Worker & Worksite Dossier Strip (rich real-world MGNREGA / VB-G RAM G context) */}
+      {callState.matchedCard && (
+        <div className="rounded-3xl border border-[var(--border-subtle)] bg-[var(--surface-paper)] p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)]/70 pb-2.5">
+            <div className="flex items-center gap-2">
+              <HardHat className="h-4 w-4 text-[var(--brand-marigold)]" />
+              <h3 className="text-sm font-extrabold text-[var(--ink-primary)]">
+                Active Worker &amp; Worksite Record — {callState.matchedCard.workerName} (
+                <span className="font-script">{callState.matchedCard.workerNameLocalized['hi-IN']}</span>)
+              </h3>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold">
+              <span className="rounded-md bg-[var(--surface-elevated)] px-2 py-0.5 font-mono text-[var(--ink-primary)]">
+                Work Code: {callState.matchedCard.workCode}
+              </span>
+              <span className="rounded-md bg-emerald-50 px-2 py-0.5 text-[#14532D]">
+                FY Work Days: {callState.matchedCard.fyDaysUsed} / {callState.matchedCard.fyDaysEntitlement} (VB-G RAM G)
+              </span>
+            </div>
+          </div>
+
+          <div className="mt-3 grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2 lg:grid-cols-4">
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5">
+              <p className="text-[11px] font-semibold text-[var(--ink-muted)]">Public Work Project</p>
+              <p className="mt-0.5 font-bold text-[var(--ink-primary)]">
+                {callState.matchedCard.workProjectName}
+              </p>
+              <p className="font-script text-[11px] text-[var(--brand-green)]">
+                {callState.matchedCard.workProjectNameLocalized}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5">
+              <p className="text-[11px] font-semibold text-[var(--ink-muted)]">
+                Worksite Mate &amp; Gram Rozgar Sevak
+              </p>
+              <p className="mt-0.5 font-bold text-[var(--ink-primary)]">
+                {callState.matchedCard.worksiteSupervisor}
+              </p>
+              <p className="text-[11px] text-[var(--ink-secondary)]">
+                GRS: {callState.matchedCard.gramRozgarSevak}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5">
+              <p className="flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                <Building2 className="h-3 w-3" /> Implementing Agency &amp; Wage
+              </p>
+              <p className="mt-0.5 font-bold text-[var(--ink-primary)]">
+                {callState.matchedCard.implementingAgency}
+              </p>
+              <p className="text-[11px] text-[var(--ink-secondary)]">
+                ₹{callState.matchedCard.dailyWageRate}/day × {callState.matchedCard.daysWorked}d = ₹
+                {callState.matchedCard.amountRupees.toLocaleString('en-IN')}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-canvas)] p-2.5">
+              <p className="flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-muted)]">
+                <Landmark className="h-3 w-3" /> Bank Branch (Zero Account #)
+              </p>
+              <p className="mt-0.5 font-bold text-[var(--ink-primary)]">
+                {callState.matchedCard.bankBranchName}
+              </p>
+              <p className="text-[11px] text-[var(--ink-secondary)]">
+                Job Card ending ••••{callState.matchedCard.jobCardLast4} · {callState.matchedCard.village}, {callState.matchedCard.district}
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* TAB 1: LIVE CASE QUEUE + SUGGESTED FOLLOW-UP SCRIPT */}
       {activeTab === 'queue' && (

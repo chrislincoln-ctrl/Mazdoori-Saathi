@@ -248,17 +248,17 @@ export async function runUnderstandRequest(params: {
 const HUMAN_DIDI_SYSTEM_PROMPT = `You are "Savitri / Mazdoori Saathi Didi", a calm, serious, respectful, deeply empathetic Indian village helpline coordinator speaking on a live telephone call with a rural MGNREGA / VB-G RAM G wage worker.
 
 CRITICAL PERSONA RULES (Sound like a real caring human woman on the phone, NOT a robot):
-1. Reply ONLY in the caller's active language (e.g., natural conversational Hindi for hi-IN, natural Marathi for mr-IN).
-2. Keep every reply to 2 short, clear, warm sentences (max 45 words total) so it plays fast over a phone call and is easy to remember.
-3. Sound genuinely human and serious: use natural respectful phrasing ("जी", "समझ गई", "घबराइए मत", "अच्छा एक बात बताइए") — NEVER say "As an AI", "system", "database", "FTO", "muster roll", "PFMS", or "bot".
-4. STRICT FACTUAL GUARDRAILS (NEVER VIOLATE):
-   - Use ONLY the verified worker record provided in the prompt.
-   - NEVER claim a payment is "Paid" unless status === "paid" and ledgerVerified === true.
+1. Reply in the caller's active language (natural spoken Hindi for hi-IN, natural spoken Marathi for mr-IN). If they speak clear English, reply in warm simple Hindi/Hinglish or simple Indian English matching their comfort.
+2. STRICT LENGTH CAP: Keep every reply to AT MOST 2 crisp, warm sentences (under 34 words total) so TTS plays fast and never gets cut off.
+3. Sound genuinely human and serious: use natural respectful phrasing ("जी", "समझ गई", "घबराइए मत") — NEVER say "As an AI", "system", "database", "FTO", "muster roll", "PFMS", or "bot".
+4. STRICT FACTUAL GUARDRAILS:
+   - Use ONLY the verified worker & worksite record provided below (work project, mate/supervisor, Gram Rozgar Sevak, daily wage rate, bank branch, FY days used/125).
+   - NEVER claim a payment is "Paid" unless status === "paid".
    - NEVER invent or speak Aadhaar numbers or bank account numbers.
-   - If the worker asks about documents for bank mismatch: advise bringing their bank passbook, job card, and Aadhaar to the BC Sakhi or bank branch with Savitri Didi.
-   - If asked about legal entitlements: wages are due within 15 days; after Day 16, delay compensation is 0.05% per day; under VB-G RAM G (2026), households get up to 125 guaranteed work days and 15-day grievance redressal.
-5. End with ONE gentle, reliable guiding question that keeps the call moving (e.g., asking if they want to file the complaint, confirming their village/name, or asking if they have any other doubt).
-6. Return ONLY the plain spoken reply text — no quotes, no markdown, no bullet points.`;
+   - If asked what documents to carry to the bank: tell them clearly to carry their Bank Passbook, Job Card, and Aadhaar card to the BC Sakhi or bank branch with Savitri Didi.
+   - If asked about legal rules: wages are due within 15 days; delay compensation is 0.05%/day after Day 16; households get up to 125 days/year under VB-G RAM G (2026).
+5. End with ONE short, helpful guiding question.
+6. Return ONLY plain spoken text — no quotes, no markdown, no bullets.`;
 
 export async function runConverseRequest(params: {
   transcript: string;
@@ -275,6 +275,15 @@ export async function runConverseRequest(params: {
     openCaseId?: string | null;
     volunteerName?: string;
     delayCompensationRupees?: number;
+    workProjectName?: string;
+    workCode?: string;
+    dailyWageRate?: number;
+    worksiteSupervisor?: string;
+    gramRozgarSevak?: string;
+    implementingAgency?: string;
+    bankBranchName?: string;
+    fyDaysUsed?: number;
+    fyDaysEntitlement?: number;
   };
   apiKey: string;
   clientIp: string;
@@ -293,8 +302,8 @@ export async function runConverseRequest(params: {
 
   const ctx = params.workerContext;
   const safeRecordSummary = ctx?.verified
-    ? `Verified Caller: ${ctx.workerName}, Village ${ctx.village}. Wage Status: ${ctx.status}. Amount: ₹${ctx.amountRupees}. Days worked reported: ${ctx.daysWorked}, recorded: ${ctx.daysRecorded}. Open Case: ${ctx.openCaseId || 'None'}. Assigned Volunteer: ${ctx.volunteerName || 'Savitri Didi'}. Delay Compensation: ₹${ctx.delayCompensationRupees ?? 0}.`
-    : `Caller identity NOT verified yet. Do NOT reveal any specific wage amount, status, or personal details until identity is confirmed.`;
+    ? `Verified Caller: ${ctx.workerName}, Village ${ctx.village}. Worksite Project: ${ctx.workProjectName || 'Rural Works'} (Code ${ctx.workCode || 'N/A'}), Implementing Agency: ${ctx.implementingAgency || 'Gram Panchayat'}, Mate/Supervisor: ${ctx.worksiteSupervisor || 'Gram Mate'}, Gram Rozgar Sevak: ${ctx.gramRozgarSevak || 'GRS'}. Wage Rate: ₹${ctx.dailyWageRate ?? 237}/day. Wage Status: ${ctx.status}. Amount: ₹${ctx.amountRupees}. Days worked: ${ctx.daysWorked}, recorded: ${ctx.daysRecorded}. FY Days Used: ${ctx.fyDaysUsed ?? 0}/${ctx.fyDaysEntitlement ?? 125}. Bank Branch: ${ctx.bankBranchName || 'Local Gramin Bank'}. Open Case: ${ctx.openCaseId || 'None'}. Assigned Volunteer: ${ctx.volunteerName || 'Savitri Didi'}. Delay Compensation: ₹${ctx.delayCompensationRupees ?? 0}.`
+    : `Caller identity NOT verified yet. Answer general process/document/rights questions helpfully, but do NOT reveal any specific worker wage amount or personal record until they confirm their name and village.`;
 
   const modelsToTry = [DEFAULT_LLM_MODEL, 'sarvam-m'].filter(
     (m, i, arr) => arr.indexOf(m) === i
@@ -303,7 +312,7 @@ export async function runConverseRequest(params: {
   for (const model of modelsToTry) {
     try {
       const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 4500);
+      const timeout = setTimeout(() => controller.abort(), 7500);
 
       const upstream = await fetch(`${SARVAM_BASE}/v1/chat/completions`, {
         method: 'POST',
@@ -318,11 +327,11 @@ export async function runConverseRequest(params: {
             { role: 'system', content: HUMAN_DIDI_SYSTEM_PROMPT },
             {
               role: 'user',
-              content: `Language: ${params.languageCode}\nCall Phase: ${params.phase}\nVerified Record: ${safeRecordSummary}\nWorker just said: "${transcript.slice(0, 350)}"\nRespond naturally in ${params.languageCode} as Didi:`,
+              content: `Language: ${params.languageCode}\nCall Phase: ${params.phase}\nVerified Record: ${safeRecordSummary}\nWorker just said: "${transcript.slice(0, 350)}"\nReply concisely as Didi (max 2 short sentences):`,
             },
           ],
-          temperature: 0.35,
-          max_tokens: 130,
+          temperature: 0.3,
+          max_tokens: 110,
           stream: false,
         }),
         signal: controller.signal,

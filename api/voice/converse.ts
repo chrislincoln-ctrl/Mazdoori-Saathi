@@ -16,6 +16,15 @@ export async function POST(request: Request) {
       openCaseId?: string | null;
       volunteerName?: string;
       delayCompensationRupees?: number;
+      workProjectName?: string;
+      workCode?: string;
+      dailyWageRate?: number;
+      worksiteSupervisor?: string;
+      gramRozgarSevak?: string;
+      implementingAgency?: string;
+      bankBranchName?: string;
+      fyDaysUsed?: number;
+      fyDaysEntitlement?: number;
     };
   };
   const ip = request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'vercel';

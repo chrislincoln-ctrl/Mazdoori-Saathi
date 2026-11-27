@@ -72,6 +72,17 @@ export interface MockJobCard {
   assignedVolunteerLocalized: Record<SupportedLanguage, string>;
   issueSummary: string;
   demoTag: string;
+  /** Rich field-level worksite & supervision metadata (still zero Aadhaar or bank account #) */
+  workProjectName: string;
+  workProjectNameLocalized: string;
+  workCode: string;
+  dailyWageRate: number;
+  worksiteSupervisor: string;
+  gramRozgarSevak: string;
+  implementingAgency: string;
+  bankBranchName: string;
+  fyDaysUsed: number;
+  fyDaysEntitlement: number;
 }
 
 export interface GrievanceCase {
