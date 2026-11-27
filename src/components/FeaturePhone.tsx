@@ -78,6 +78,37 @@ function formatDuration(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
+function getContextualHint(phase: CallMachineState['phase'], lang: SupportedLanguage): string | null {
+  const isMr = lang === 'mr-IN';
+  switch (phase) {
+    case 'AWAIT_INTENT':
+      return isMr
+        ? 'उदाहरण: “माझे पैसे आले नाहीत” · किंवा हिंदीसाठी HI दाबा'
+        : 'बोलें: “मेरा पैसा नहीं आया” · या मराठी के लिए 2 दबाएँ';
+    case 'CONFIRM_INTENT':
+    case 'VERIFY_IDENTITY':
+    case 'CONFIRM_JOB_CARD_DIGITS':
+    case 'OFFER_COMPLAINT':
+      return isMr
+        ? 'बोला: “हो” / “नाही” · किंवा कीपॅड 1 (हो) / 2 (नाही)'
+        : 'बोलें: “हाँ” / “नहीं” · या कीपैड 1 (हाँ) / 2 (नहीं)';
+    case 'ASK_JOB_CARD_DIGITS':
+      return isMr
+        ? 'जॉब कार्डचे शेवटचे 4 अंक बोला (उदा. 7412) किंवा कीपॅड दाबा'
+        : 'आख़िरी 4 अंक बोलें (जैसे: 7412) या कीपैड से दबाएँ';
+    case 'KEYPAD_FALLBACK':
+      return isMr
+        ? 'कीपॅड दाबा: 1 (मजुरी माहिती) · 2 (ताईंशी बोला)'
+        : 'कीपैड दबाएँ: 1 (मज़दूरी स्थिति) · 2 (दीदी से बात)';
+    case 'ASK_ANYTHING_ELSE':
+      return isMr
+        ? 'बोला “नाही” किंवा थांबा (कॉल बंद होईल)'
+        : 'बोलें “नहीं” या चुप रहें (कॉल बंद होगी)';
+    default:
+      return null;
+  }
+}
+
 export function FeaturePhone({
   callState,
   callbackCountdown,
@@ -387,8 +418,8 @@ export function FeaturePhone({
                         {handsFreeEnabled
                           ? wakeInterim
                             ? `Heard: “${wakeInterim}”`
-                            : 'Say “Mazdoori Saathi shuru kar” or “Start Mazdoori Saathi”'
-                          : 'Auto-starts & listens without pressing buttons again'}
+                            : 'Say “Mazdoori Saathi shuru kar” (real village users just give a missed call)'
+                          : 'Zero-click browser demo mode (rural users simply dial a missed call)'}
                       </p>
                     </div>
                   </div>
@@ -562,6 +593,11 @@ export function FeaturePhone({
                     <p className="font-script text-[18px] font-bold leading-relaxed text-[var(--ink-primary)]">
                       {callState.lastSystemSpoken}
                     </p>
+                    {getContextualHint(callState.phase, callState.language) && (
+                      <p className="font-script mt-1.5 border-t border-[var(--border-subtle)]/80 pt-1.5 text-[11.5px] font-semibold text-[var(--brand-green)]">
+                        {getContextualHint(callState.phase, callState.language)}
+                      </p>
+                    )}
                     {digitBuffer && (
                       <p className="mt-1.5 font-mono text-sm font-bold text-[var(--brand-marigold)]">
                         Job card digits: {digitBuffer.padEnd(4, '•')}

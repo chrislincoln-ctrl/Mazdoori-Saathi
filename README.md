@@ -1,7 +1,8 @@
 # Mazdoori Saathi (मज़दूरी साथी)
 
 **Voice-first missed-call wage-status & grievance resolution prototype for rural MGNREGA / VB-G RAM G workers in India.**  
-Built for **Scaler × Wispr Flow — *India Runs on Voice* (Round 2)** under the *Public Infrastructure and Civic Services* track.
+Built for **Scaler × Wispr Flow — *India Runs on Voice* (Round 2)** under the *Public Infrastructure and Civic Services* track.  
+**Live Demo**: **[https://mazdoorisaathi.vercel.app](https://mazdoorisaathi.vercel.app)**
 
 ---
 

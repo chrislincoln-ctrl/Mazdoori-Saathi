@@ -575,9 +575,13 @@ class VoiceAdapterController {
         source.connect(analyser);
 
         const timeData = new Uint8Array(analyser.fftSize);
-        const SPEECH_RMS_THRESHOLD = 0.022;
+        const BASE_SPEECH_RMS = 0.024;
         const SILENCE_AFTER_SPEECH_MS = 1150;
         const NO_SPEECH_TIMEOUT_MS = 5800;
+        const CALIBRATION_MS = 240;
+        let ambientSamples = 0;
+        let ambientSum = 0;
+        let dynamicThreshold = BASE_SPEECH_RMS;
 
         this.vadPollTimer = window.setInterval(() => {
           if (recorder.state !== 'recording') return;
@@ -590,7 +594,16 @@ class VoiceAdapterController {
           const rms = Math.sqrt(sumSq / timeData.length);
           const now = Date.now();
 
-          if (rms >= SPEECH_RMS_THRESHOLD) {
+          // Adaptive ambient noise-floor calibration (prevents over-capturing background chatter per Baughan et al., CHI 2023)
+          if (now - startedAt < CALIBRATION_MS) {
+            ambientSum += rms;
+            ambientSamples += 1;
+            const avgNoise = ambientSum / Math.max(1, ambientSamples);
+            dynamicThreshold = Math.max(BASE_SPEECH_RMS, Math.min(0.085, avgNoise * 2.15));
+            return;
+          }
+
+          if (rms >= dynamicThreshold) {
             if (!speechDetected) {
               speechDetected = true;
               speechStartTime = now;
@@ -601,7 +614,7 @@ class VoiceAdapterController {
           } else if (speechDetected) {
             const spokenFor = now - speechStartTime;
             const silentFor = now - lastSpeechTime;
-            if (spokenFor >= 260 && silentFor >= SILENCE_AFTER_SPEECH_MS) {
+            if (spokenFor >= 280 && silentFor >= SILENCE_AFTER_SPEECH_MS) {
               callbacks.onInterim?.('Pause detected — understanding...');
               this.finishSarvamRecordingNow();
             }

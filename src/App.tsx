@@ -50,7 +50,7 @@ export default function App() {
     () => loadCases()[0]?.caseId ?? null
   );
   const [smsMessages, setSmsMessages] = useState<SmsMessage[]>(() => loadSmsMessages());
-  const [consoleTab, setConsoleTab] = useState<'queue' | 'debug'>('queue');
+  const [consoleTab, setConsoleTab] = useState<'queue' | 'debug' | 'evidence'>('queue');
 
   const [callbackCountdown, setCallbackCountdown] = useState(5);
   const [isListening, setIsListening] = useState(false);
