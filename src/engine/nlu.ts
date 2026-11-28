@@ -284,6 +284,23 @@ const INTENT_RULES: IntentRule[] = [
       /कर\s*दें/,
       /कर\s*दीजिए/,
       /बिल्कुल/,
+      /तैयार\s*है/,
+      /तैयार\s*हूँ/,
+      /तैयार\s*हूं/,
+      /ठीक\s*है/,
+      /ठीक\s*कर/,
+      /पक्का\s*कर/,
+      /तयार\s*आहे/,
+      /\btheek\s*hai\b/i,
+      /\bthik\s*hai\b/i,
+      /\bready\b/i,
+      /\bokay\b/i,
+      /\bok\b/i,
+      /\bkar\s*do\b/i,
+      /\bkar\s*dijiye\b/i,
+      /\bsolve\b/i,
+      /\bfix\s*it\b/i,
+      /\bconfirm\b/i,
     ],
     baseConfidence: 0.95,
   },
@@ -454,6 +471,18 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
     latencyMs: Math.max(1, Math.round(options.latencyMs ?? performance.now() - start)),
     nluSource: 'local-rules',
   };
+}
+
+/**
+ * Detects if the caller explicitly asked to trigger Savitri Didi's follow-up resolution call
+ * (e.g. "Savitri Devi call", "Savitri Didi call", "Didi ka call lagao", "next day callback").
+ */
+export function isVolunteerFollowupTrigger(transcript: string): boolean {
+  const cleaned = transcript.trim();
+  if (!cleaned) return false;
+  return /savitri|savithri|savithi|सावित्री|didi\s*(ka\s*)?call|devi\s*(ka\s*)?call|दीदी\s*(का\s*)?कॉल|दीदी\s*बोल|ताई\s*कॉल|follow[\s-]*up\s*call|next\s*day\s*call|call\s*from\s*savitri|callback\s*from\s*didi/i.test(
+    cleaned
+  );
 }
 
 /**

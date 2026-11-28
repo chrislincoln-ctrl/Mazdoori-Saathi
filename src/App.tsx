@@ -7,14 +7,20 @@ import { getLanguagePack } from './data/languagePacks';
 import { MOCK_JOB_CARDS, UNKNOWN_CALLER_PHONE } from './data/mockJobCards';
 import {
   answerIncomingCall,
+  answerVolunteerFollowupCall,
   createInitialCallState,
+  createVolunteerFollowupState,
   handleDtmfDigit,
   handleSilenceTimeout,
   handleWorkerSpeech,
   switchCallLanguage,
   type TransitionResult,
 } from './engine/callStateMachine';
-import { analyzeUtterance, detectWakeActionLocal } from './engine/nlu';
+import {
+  analyzeUtterance,
+  detectWakeActionLocal,
+  isVolunteerFollowupTrigger,
+} from './engine/nlu';
 import type {
   CallMachineState,
   CaseStatus,
@@ -61,6 +67,8 @@ export default function App() {
   const [consoleTab, setConsoleTab] = useState<'queue' | 'debug' | 'evidence'>('queue');
 
   const [callbackCountdown, setCallbackCountdown] = useState(5);
+  const [followupAutoCountdown, setFollowupAutoCountdown] = useState<number | null>(null);
+  const [followupTargetCaseId, setFollowupTargetCaseId] = useState<string | null>(null);
   const [isListening, setIsListening] = useState(false);
   const [isSpeaking, setIsSpeaking] = useState(false);
   const [isChecking, setIsChecking] = useState(false);
@@ -111,6 +119,7 @@ export default function App() {
   walkthroughRunningRef.current = walkthroughRunning;
 
   const callbackTimerRef = useRef<number | null>(null);
+  const followupAutoTimerRef = useRef<number | null>(null);
   const ringIntervalRef = useRef<number | null>(null);
   const silenceTimerRef = useRef<number | null>(null);
   const autoListenTimerRef = useRef<number | null>(null);
@@ -171,6 +180,11 @@ export default function App() {
       window.clearInterval(callbackTimerRef.current);
       callbackTimerRef.current = null;
     }
+    if (followupAutoTimerRef.current !== null) {
+      window.clearInterval(followupAutoTimerRef.current);
+      followupAutoTimerRef.current = null;
+    }
+    setFollowupAutoCountdown(null);
     if (ringIntervalRef.current !== null) {
       window.clearInterval(ringIntervalRef.current);
       ringIntervalRef.current = null;
@@ -185,9 +199,14 @@ export default function App() {
     }
   }, []);
 
-  // Forward ref so applyTransition & startAutoListenTurn can mutually invoke each other cleanly
+  // Forward refs so callbacks can invoke each other cleanly without circular dependency warnings
   const startAutoListenRef = useRef<() => void>(() => {});
   const applyTransitionRef = useRef<(res: TransitionResult) => void>(() => {});
+  const updateCaseStatusRef = useRef<(caseId: string, nextStatus: CaseStatus) => void>(() => {});
+  const startVolunteerFollowupRef = useRef<
+    (caseOrId?: GrievanceCase | string, autoAnswer?: boolean) => void
+  >(() => {});
+  const scheduleFollowupCountdownRef = useRef<(caseId: string) => void>(() => {});
 
   const scheduleSilenceTimer = useCallback((phase: CallMachineState['phase']) => {
     if (silenceTimerRef.current !== null) {
@@ -228,6 +247,12 @@ export default function App() {
         latestCreatedCaseIdRef.current = created.caseId;
         setCases((prev) => [created, ...prev]);
         setSelectedCaseId(created.caseId);
+        setFollowupTargetCaseId(created.caseId);
+      }
+
+      if (res.effect.resolveCaseId) {
+        updateCaseStatusRef.current(res.effect.resolveCaseId, 'Resolved');
+        setFollowupTargetCaseId(null);
       }
 
       if (res.effect.sendSms) {
@@ -241,6 +266,18 @@ export default function App() {
         res.state.phase !== 'ENDED' &&
         res.state.phase !== 'IDLE' &&
         res.state.phase !== 'VOLUNTEER_HANDOVER';
+
+      const maybeArmNextDayCallback = () => {
+        if (walkthroughRunningRef.current || res.state.callMode === 'volunteer_followup') return;
+        const candidateId = res.state.activeCaseId ?? latestCreatedCaseIdRef.current;
+        if (!candidateId) return;
+        const openCase = casesRef.current.find(
+          (c) => c.caseId === candidateId && c.status !== 'Resolved'
+        );
+        if (openCase) {
+          scheduleFollowupCountdownRef.current(openCase.caseId);
+        }
+      };
 
       if (res.effect.speakText) {
         const spoken = res.effect.speakText;
@@ -270,6 +307,7 @@ export default function App() {
             if (!stillActive) {
               // 2.2-second echo cooldown after a call ends so speaker tail NEVER triggers a phantom new call!
               wakeRearmCooldownUntilRef.current = Date.now() + 2200;
+              maybeArmNextDayCallback();
             }
             if (userTypingRef.current) {
               // Patiently wait while user is typing; do not disturb!
@@ -284,7 +322,7 @@ export default function App() {
               scheduleSilenceTimer(callStateRef.current.phase);
             } else if (handsFreeRef.current) {
               setHandsFreeStatus(
-                'Call complete · Say “Mazdoori Saathi shuru kar” anytime to start again'
+                'Call complete · Say “Savitri Didi call” for follow-up or “Mazdoori Saathi shuru kar”'
               );
             }
           },
@@ -295,6 +333,8 @@ export default function App() {
         } else {
           scheduleSilenceTimer(res.state.phase);
         }
+      } else {
+        maybeArmNextDayCallback();
       }
     },
     [scheduleSilenceTimer]
@@ -328,6 +368,21 @@ export default function App() {
 
       try {
         const current = callStateRef.current;
+
+        // Voice trigger: if user says "Savitri Devi call" / "Savitri Didi call" during Helpline call,
+        // immediately fast-forward to Savitri Didi's live incoming follow-up resolution call!
+        if (
+          current.callMode !== 'volunteer_followup' &&
+          !walkthroughRunningRef.current &&
+          isVolunteerFollowupTrigger(cleaned)
+        ) {
+          setIsChecking(false);
+          startVolunteerFollowupRef.current(
+            current.activeCaseId ?? latestCreatedCaseIdRef.current ?? undefined,
+            handsFreeRef.current
+          );
+          return;
+        }
 
         // Smart inline identity recognition: if Didi asked to verify identity and the caller mentions
         // their own name, village, or says "हाँ"/"जी"/"yes" (even inside a longer sentence!), verify immediately!
@@ -370,10 +425,20 @@ export default function App() {
             (current.phase === 'OFFER_COMPLAINT' || current.phase === 'ASK_ANYTHING_ELSE') &&
             /[?？]|क्यों|कैसे|कहाँ|कहां|कौन|क्या करना|why|how|where|who|what should/i.test(cleaned));
 
+        const isFollowupQuestion =
+          current.phase === 'FOLLOWUP_RESOLUTION' &&
+          localPreview.intent !== 'confirm_yes' &&
+          localPreview.intent !== 'confirm_no' &&
+          localPreview.intent !== 'goodbye' &&
+          localPreview.intent !== 'repeat' &&
+          localPreview.intent !== 'slower' &&
+          localPreview.intent !== 'switch_language';
+
         const shouldUseHumanConverse =
           !walkthroughRunningRef.current &&
           !current.noisyLine &&
           (isOpenQuestion ||
+            isFollowupQuestion ||
             (localPreview.intent === 'unknown' &&
               current.phase !== 'VERIFY_IDENTITY' &&
               current.phase !== 'ASK_JOB_CARD_DIGITS'));
@@ -391,7 +456,7 @@ export default function App() {
           );
 
           let handledByStateMachine = false;
-          if (!isOpenQuestion && localPreview.intent === 'unknown') {
+          if (!isOpenQuestion && !isFollowupQuestion && localPreview.intent === 'unknown') {
             const aiRes = await voiceAdapter.understandWithGenAI(
               cleaned,
               current.phase,
@@ -707,6 +772,13 @@ export default function App() {
           setWakeInterim(phrase);
 
           try {
+            // Direct voice trigger for Savitri Didi's next-day follow-up resolution call!
+            if (isVolunteerFollowupTrigger(phrase)) {
+              setWakeInterim('');
+              startVolunteerFollowupRef.current(undefined, true);
+              return;
+            }
+
             // Fast-path local match first so "Mazdoori Saathi shuru kar" / "Start Mazdoori Saathi" launches in < 5ms!
             const localDecision = detectWakeActionLocal(phrase);
             let decision = localDecision;
@@ -796,9 +868,159 @@ export default function App() {
 
   const handleAnswer = useCallback(() => {
     clearAllCallTimers();
+    if (callStateRef.current.callMode === 'volunteer_followup') {
+      const targetCase =
+        casesRef.current.find((c) => c.caseId === callStateRef.current.activeCaseId) ??
+        casesRef.current.find((c) => c.status !== 'Resolved') ??
+        casesRef.current[0];
+      if (targetCase) {
+        const res = answerVolunteerFollowupCall(callStateRef.current, targetCase);
+        applyTransition(res);
+        return;
+      }
+    }
     const res = answerIncomingCall(callStateRef.current);
     applyTransition(res);
   }, [applyTransition, clearAllCallTimers]);
+
+  const handleAnswerRef = useRef<() => void>(() => {});
+  handleAnswerRef.current = handleAnswer;
+
+  const startVolunteerFollowupCall = useCallback(
+    (caseOrId?: GrievanceCase | string, autoAnswer = false) => {
+      clearAllCallTimers();
+      voiceAdapter.stopWakeListener();
+      voiceAdapter.stopSpeaking();
+      voiceAdapter.stopListening();
+      setIsListening(false);
+      setIsSpeaking(false);
+      setIsChecking(false);
+      setMicNotice(null);
+
+      let targetCase: GrievanceCase | undefined;
+      if (caseOrId && typeof caseOrId === 'object') {
+        targetCase = caseOrId;
+      } else if (typeof caseOrId === 'string') {
+        targetCase = casesRef.current.find((c) => c.caseId === caseOrId);
+      }
+      if (!targetCase) {
+        const phoneDigits = selectedCallerPhoneRef.current.replace(/\D/g, '').slice(-10);
+        targetCase =
+          casesRef.current.find(
+            (c) =>
+              c.status !== 'Resolved' &&
+              c.phoneNumber.replace(/\D/g, '').slice(-10) === phoneDigits
+          ) ??
+          casesRef.current.find((c) => c.status !== 'Resolved') ??
+          casesRef.current[0];
+      }
+
+      if (!targetCase) {
+        const activeCard =
+          MOCK_JOB_CARDS.find((c) => c.phoneNumber === selectedCallerPhoneRef.current) ??
+          MOCK_JOB_CARDS[0];
+        const newCaseId = String(4100 + Math.floor(Math.random() * 5800));
+        const syntheticCase: GrievanceCase = {
+          caseId: newCaseId,
+          workerName: activeCard.workerName,
+          phoneNumber: activeCard.phoneNumber,
+          village: activeCard.village,
+          district: `${activeCard.district}, ${activeCard.state}`,
+          language: activeCard.preferredLanguage,
+          issueType: activeCard.status,
+          issueLabel: activeCard.issueSummary,
+          amountRupees: activeCard.amountRupees,
+          daysLate: Math.abs(activeCard.workCompletedOffsetDays),
+          estimatedCompensationRupees: 0,
+          createdAtIso: new Date().toISOString(),
+          ageLabel: 'Just now',
+          status: 'Assigned',
+          assignedVolunteer: activeCard.assignedVolunteer,
+          callbackWindow: 'Live follow-up now',
+          notes: 'Follow-up resolution call initiated by Savitri Didi.',
+        };
+        setCases((prev) => [syntheticCase, ...prev]);
+        targetCase = syntheticCase;
+      }
+
+      // Transition Open -> Assigned when Savitri Didi initiates her callback
+      if (targetCase.status === 'Open') {
+        updateCaseStatusRef.current(targetCase.caseId, 'Assigned');
+      }
+
+      setSelectedCallerPhone(targetCase.phoneNumber);
+      setSelectedCaseId(targetCase.caseId);
+      setFollowupTargetCaseId(targetCase.caseId);
+
+      const ringState = createVolunteerFollowupState(targetCase, callStateRef.current.noisyLine);
+      setCallState(ringState);
+      callStateRef.current = ringState;
+
+      // Pre-warm Savitri Didi's personalized opening line while phone rings so answering starts in < 10ms!
+      const previewAnswer = answerVolunteerFollowupCall(ringState, targetCase);
+      if (previewAnswer.effect.speakText) {
+        voiceAdapter.prewarmTts(
+          previewAnswer.effect.speakText,
+          ringState.language,
+          ringState.speechRate
+        );
+      }
+
+      telephonyAudio.playIncomingRing();
+      if (autoAnswer) {
+        if (handsFreeRef.current) {
+          setHandsFreeStatus(
+            `Savitri Didi calling back for Case #${targetCase.caseId} — auto-answering...`
+          );
+        }
+        autoListenTimerRef.current = window.setTimeout(() => {
+          handleAnswerRef.current();
+        }, 1600);
+        return;
+      }
+
+      ringIntervalRef.current = window.setInterval(() => {
+        telephonyAudio.playIncomingRing();
+      }, 2400);
+    },
+    [clearAllCallTimers]
+  );
+  startVolunteerFollowupRef.current = startVolunteerFollowupCall;
+
+  const scheduleFollowupCountdown = useCallback(
+    (caseId: string) => {
+      if (followupAutoTimerRef.current !== null) {
+        window.clearInterval(followupAutoTimerRef.current);
+        followupAutoTimerRef.current = null;
+      }
+      setFollowupTargetCaseId(caseId);
+      let secs = 5;
+      setFollowupAutoCountdown(secs);
+      followupAutoTimerRef.current = window.setInterval(() => {
+        secs -= 1;
+        if (secs <= 0) {
+          if (followupAutoTimerRef.current !== null) {
+            window.clearInterval(followupAutoTimerRef.current);
+            followupAutoTimerRef.current = null;
+          }
+          setFollowupAutoCountdown(null);
+          startVolunteerFollowupRef.current(caseId, handsFreeRef.current);
+        } else {
+          setFollowupAutoCountdown(secs);
+        }
+      }, 1000);
+    },
+    []
+  );
+  scheduleFollowupCountdownRef.current = scheduleFollowupCountdown;
+
+  const handleCancelFollowupAuto = useCallback(() => {
+    if (followupAutoTimerRef.current !== null) {
+      window.clearInterval(followupAutoTimerRef.current);
+      followupAutoTimerRef.current = null;
+    }
+    setFollowupAutoCountdown(null);
+  }, []);
 
   const handleEndCall = useCallback(() => {
     clearAllCallTimers();
@@ -1015,6 +1237,7 @@ export default function App() {
       })
     );
   }, []);
+  updateCaseStatusRef.current = handleUpdateCaseStatus;
 
   const handleMarkSmsRead = useCallback(() => {
     setSmsMessages((prev) => prev.map((m) => ({ ...m, read: true })));
@@ -1187,6 +1410,19 @@ export default function App() {
     triggerIncomingRing,
   ]);
 
+  const pendingFollowupCase =
+    (followupTargetCaseId
+      ? cases.find((c) => c.caseId === followupTargetCaseId && c.status !== 'Resolved')
+      : null) ??
+    cases.find(
+      (c) =>
+        c.status !== 'Resolved' &&
+        c.phoneNumber.replace(/\D/g, '').slice(-10) ===
+          selectedCallerPhone.replace(/\D/g, '').slice(-10)
+    ) ??
+    cases.find((c) => c.status !== 'Resolved') ??
+    null;
+
   return (
     <div className="paper-texture min-h-screen">
       <DemoTopBar
@@ -1225,11 +1461,22 @@ export default function App() {
               micNotice={micNotice}
               callSeconds={callSeconds}
               voiceMode={voiceMode}
+              geminiModelLabel={
+                serverStatus.geminiConfigured
+                  ? serverStatus.llmModel || 'gemini-3.5-flash-lite'
+                  : null
+              }
+              pendingFollowupCase={pendingFollowupCase}
+              followupAutoCountdown={followupAutoCountdown}
               handsFreeEnabled={handsFreeEnabled}
               wakeInterim={wakeInterim}
               smsMessages={smsMessages}
               onToggleHandsFree={() => void handleToggleHandsFree()}
               onStartMissedCall={() => startMissedCall(undefined, undefined, handsFreeRef.current)}
+              onStartVolunteerFollowup={(caseItem) =>
+                startVolunteerFollowupCall(caseItem ?? pendingFollowupCase ?? undefined, false)
+              }
+              onCancelFollowupAuto={handleCancelFollowupAuto}
               onFastForwardCallback={() => triggerIncomingRing(handsFreeRef.current)}
               onAnswerCall={handleAnswer}
               onEndCall={handleEndCall}
@@ -1251,6 +1498,7 @@ export default function App() {
               selectedCaseId={selectedCaseId}
               onSelectCase={setSelectedCaseId}
               onUpdateCaseStatus={handleUpdateCaseStatus}
+              onCallWorkerAsVolunteer={(caseItem) => startVolunteerFollowupCall(caseItem, false)}
               callState={callState}
               voiceMode={voiceMode}
               lastTtsMeta={lastTtsMeta}

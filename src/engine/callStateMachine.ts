@@ -21,6 +21,7 @@ import { analyzeUtterance } from './nlu';
 export interface MachineEffect {
   speakText?: string;
   createCase?: GrievanceCase;
+  resolveCaseId?: string;
   sendSms?: SmsMessage;
   endCall?: boolean;
   triggerCallbackTimer?: boolean;
@@ -97,6 +98,7 @@ export function createInitialCallState(
   const matchedCard = findCardByPhone(callerPhone);
   return {
     phase: 'IDLE',
+    callMode: 'helpline',
     // Per spec: recognition always starts in hi-IN; Marathi/regional switches on voice, word, or keypad 2.
     language: 'hi-IN',
     callerPhone,
@@ -495,6 +497,189 @@ function createComplaintCase(
 }
 
 /**
+ * Creates a live incoming follow-up call state FROM Village Volunteer Savitri Didi
+ * to close the loop and actually solve an Open/Assigned grievance case live on the phone.
+ */
+export function createVolunteerFollowupState(
+  targetCase: GrievanceCase,
+  noisyLine = false
+): CallMachineState {
+  const base = createInitialCallState(targetCase.phoneNumber, noisyLine);
+  const card = base.matchedCard;
+  const pack = getLanguagePack(targetCase.language);
+  const statusCard: StatusCardDisplay = {
+    status: card?.status ?? 'rejected',
+    tone: 'amber',
+    title:
+      targetCase.language === 'mr-IN'
+        ? `सावित्री ताई फॉलो-अप · केस #${targetCase.caseId}`
+        : `सावित्री दीदी फ़ॉलो-अप · केस #${targetCase.caseId}`,
+    amountRupees: targetCase.amountRupees || card?.amountRupees || 0,
+    primaryDateLabel: targetCase.issueLabel,
+    nextStep:
+      targetCase.language === 'mr-IN'
+        ? 'ताई थेट कॉलवर समस्या सोडवत आहेत'
+        : 'दीदी इसी कॉल पर सुधार पक्का कर रही हैं',
+    dataFreshnessLabel: pack.ui.dataFreshness(card?.dataSyncedHoursAgo ?? 1),
+    delayCompensationRupees: targetCase.estimatedCompensationRupees || undefined,
+    daysOverdue: targetCase.daysLate > 15 ? targetCase.daysLate - 15 : undefined,
+    caseId: targetCase.caseId,
+  };
+
+  return {
+    ...base,
+    phase: 'INCOMING_RING',
+    callMode: 'volunteer_followup',
+    language: targetCase.language,
+    identityVerified: true,
+    activeCaseId: targetCase.caseId,
+    statusCard,
+    transcript: [
+      {
+        id: `${Date.now()}-ev`,
+        speaker: 'event',
+        text: `Next-day follow-up call initiated by ${targetCase.assignedVolunteer} for Case #${targetCase.caseId}`,
+        language: targetCase.language,
+        timestamp: nowTimeLabel(),
+      },
+    ],
+  };
+}
+
+/**
+ * Worker answers Savitri Didi's live follow-up call — she greets them by name & Case ID,
+ * shares what she already prepared with the bank/GRS/BPO, and asks to confirm live resolution.
+ */
+export function answerVolunteerFollowupCall(
+  state: CallMachineState,
+  targetCase: GrievanceCase
+): TransitionResult {
+  const lang = state.language;
+  const pack = getLanguagePack(lang);
+  const card = state.matchedCard;
+  const workerName = card?.workerNameLocalized[lang] ?? targetCase.workerName;
+  const spokenCaseId = spellDigitsInLanguage(targetCase.caseId, pack);
+  const amount = targetCase.amountRupees || card?.amountRupees || 2844;
+  const isMr = lang === 'mr-IN';
+
+  let greeting: string;
+  if (targetCase.issueType === 'rejected') {
+    const bank = card?.bankBranchName.split('(')[0].trim() ?? 'ग्रामीण बैंक';
+    greeting = isMr
+      ? `नमस्कार ${workerName} जी, मी तुमच्या गावातील सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी बँक आणि ग्राम रोजगार सेवकांशी बोलून तुमचा नाव दुरुस्ती अर्ज तयार ठेवला आहे. पासबुक आणि जॉब कार्ड तयार आहे का, म्हणजे मी आत्ताच सुधारणा पक्की करून ${amount} रुपये सुरू करते?`
+      : `नमस्ते ${workerName} जी, मैं आपके गाँव की साथी सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने ${bank} की बीसी सखी और रोज़गार सेवक जी से बात कर ली है — आपका नाम मिलान सुधार तैयार है। क्या आपके पास पासबुक और जॉब कार्ड है, ताकि मैं अभी सुधार पक्का करके आपका ${amount} रुपये भुगतान चालू करवा दूँ?`;
+  } else if (targetCase.issueType === 'missing') {
+    const days = card?.daysWorked ?? 12;
+    const mate = card?.worksiteSupervisor.split('(')[0].trim() ?? 'कार्यस्थल मेट';
+    greeting = isMr
+      ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी कामावरील मेट यांच्याकडून तुमच्या ${days} दिवसांच्या हजेरीची खात्री केली आहे. तुम्ही पूर्ण ${days} दिवस काम केले याची खात्री देता का, म्हणजे मी आत्ताच हजेरी दुरुस्ती मंजूर करते?`
+      : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने मेट ${mate} जी से आपकी ${days} दिन की हाज़िरी की पुष्टि कर ली है और रोज़गार सेवक को सुधार भेज दिया है। क्या आप पुष्टि करते हैं कि आपने पूरे ${days} दिन काम किया था, ताकि मैं अभी हाज़िरी सुधार पक्का कर दूँ?`;
+  } else if (targetCase.issueType === 'late') {
+    const comp = Math.max(1, Math.round(targetCase.estimatedCompensationRupees || 11));
+    const daysLate = targetCase.daysLate || 24;
+    greeting = isMr
+      ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी गट विकास अधिकाऱ्यांकडे तुमच्या ${daysLate} दिवसांच्या उशिरासाठी ${comp} रुपये भरपाईचा दावा तयार केला आहे. मी आत्ताच दावा मंजूर करून तुमचे ${amount} रुपये सुरू करू का?`
+      : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने ब्लॉक ऑफिसर के यहाँ आपकी ${daysLate} दिन की देरी और ${comp} रुपये मुआवज़े की अर्ज़ी तैयार कर दी है। क्या मैं अभी इसे पक्का दर्ज करके आपका ${amount} रुपये और मुआवज़ा चालू करवा दूँ?`;
+  } else {
+    greeting = isMr
+      ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी पंचायत आणि बँकेची पूर्ण माहिती तपासली असून दुरुस्ती तयार आहे. मी आत्ताच तुमची केस निकाली काढून ${amount} रुपये भुगतान सुरू करू का?`
+      : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने पंचायत और बैंक का पूरा रिकॉर्ड जाँच लिया है और सुधार तैयार है। क्या मैं अभी आपका केस पक्का करके ${amount} रुपये भुगतान चालू करवा दूँ?`;
+  }
+
+  return {
+    state: {
+      ...state,
+      phase: 'FOLLOWUP_RESOLUTION',
+      callMode: 'volunteer_followup',
+      silenceCount: 0,
+      lastSystemSpoken: greeting,
+      lastGuardrails: evaluateGuardrails(greeting, card),
+      transcript: appendEntry(state.transcript, {
+        speaker: 'system',
+        text: greeting,
+        language: lang,
+      }),
+    },
+    effect: { speakText: greeting },
+  };
+}
+
+function finalizeFollowupResolution(
+  state: CallMachineState,
+  existingCases: GrievanceCase[]
+): TransitionResult {
+  const lang = state.language;
+  const pack = getLanguagePack(lang);
+  const card = state.matchedCard;
+  const targetCase = existingCases.find((c) => c.caseId === state.activeCaseId);
+  const caseId = state.activeCaseId ?? targetCase?.caseId ?? '4821';
+  const spokenCaseId = spellDigitsInLanguage(caseId, pack);
+  const workerName = card?.workerNameLocalized[lang] ?? targetCase?.workerName ?? 'जी';
+  const amount = targetCase?.amountRupees || card?.amountRupees || 2844;
+  const isMr = lang === 'mr-IN';
+
+  const issueType = targetCase?.issueType ?? card?.status ?? 'rejected';
+  let resolutionSummaryEn = 'Panchayat & bank correction verified · Payment re-queued for 48–72 hr credit';
+  let resolutionActionLocal = isMr
+    ? 'तुमची दुरुस्ती बँक आणि पंचायतीमध्ये मंजूर झाली आहे'
+    : 'बैंक और पंचायत में आपका सुधार अभी पक्का दर्ज हो गया है';
+
+  if (issueType === 'rejected') {
+    resolutionSummaryEn = `Bank KYC name-match fix approved (${card?.bankBranchName.split('(')[0].trim() ?? 'Gramin Bank'}) · ₹${amount.toLocaleString('en-IN')} re-queued (48–72 hrs)`;
+    resolutionActionLocal = isMr
+      ? 'बँक पासबुक आणि जॉब कार्डमधील नावाची दुरुस्ती पक्की झाली आहे'
+      : 'बैंक और जॉब कार्ड के नाम का मिलान अभी ठीक दर्ज हो गया है';
+  } else if (issueType === 'missing') {
+    const days = card?.daysWorked ?? 12;
+    resolutionSummaryEn = `${days}-day attendance verified by Mate & GRS · ₹${amount.toLocaleString('en-IN')} payment released`;
+    resolutionActionLocal = isMr
+      ? `तुमची ${days} दिवसांची हजेरी मंजूर होऊन पगार यादीत जोडली आहे`
+      : `आपकी ${days} दिन की पूरी हाज़िरी पक्की चढ़ा दी गई है`;
+  } else if (issueType === 'late') {
+    const comp = targetCase?.estimatedCompensationRupees ?? 11.38;
+    resolutionSummaryEn = `BPO approved ₹${amount.toLocaleString('en-IN')} overdue wage + ₹${comp.toFixed(2)} statutory delay compensation`;
+    resolutionActionLocal = isMr
+      ? `तुमची मजुरी आणि उशीर भरपाई दोन्ही ब्लॉक ऑफिसमधून मंजूर झाली आहेत`
+      : `ब्लॉक ऑफिस में आपकी मज़दूरी और देरी का मुआवज़ा दोनों पक्के मंजूर हो गए हैं`;
+  }
+
+  const spoken = isMr
+    ? `खूप छान ${workerName} जी! तुमचा केस नंबर ${spokenCaseId} आता पूर्णपणे सोडवला आहे — ${resolutionActionLocal} आणि ${amount} रुपये ४८ ते ७२ तासांत थेट तुमच्या खात्यात जमा होतील. मी तुम्हाला पक्का एसएमएस पाठवला आहे, अजून काही विचारायचे आहे का?`
+    : `बहुत बढ़िया ${workerName} जी! मैंने आपका केस नंबर ${spokenCaseId} अभी पक्का करके हल कर दिया है — ${resolutionActionLocal} और आपका ${amount} रुपये 48 से 72 घंटे में सीधे खाते में आ जाएगा। मैंने आपके फोन पर पक्का एसएमएस भी भेज दिया है। क्या और कुछ पूछना है?`;
+
+  const resolvedCard: StatusCardDisplay = {
+    status: 'paid',
+    tone: 'green',
+    title: isMr ? 'समस्या सुटली · Problem Resolved!' : 'समस्या हल हो गई · Problem Resolved!',
+    amountRupees: amount,
+    primaryDateLabel: `Resolved live by Savitri Didi · Case #${caseId}`,
+    nextStep: resolutionSummaryEn,
+    dataFreshnessLabel: pack.ui.dataFreshness(0),
+    delayCompensationRupees: targetCase?.estimatedCompensationRupees || undefined,
+    caseId,
+  };
+
+  return {
+    state: {
+      ...state,
+      phase: 'ASK_ANYTHING_ELSE',
+      statusCard: resolvedCard,
+      lastSystemSpoken: spoken,
+      lastGuardrails: evaluateGuardrails(spoken, card),
+      transcript: appendEntry(state.transcript, {
+        speaker: 'system',
+        text: spoken,
+        language: lang,
+      }),
+    },
+    effect: {
+      speakText: spoken,
+      resolveCaseId: caseId,
+    },
+  };
+}
+
+/**
  * Answers the incoming callback and starts Step 3 (Greeting < 8s).
  */
 export function answerIncomingCall(state: CallMachineState): TransitionResult {
@@ -601,7 +786,8 @@ export function handleDtmfDigit(
     state.phase === 'VERIFY_IDENTITY' ||
     state.phase === 'CONFIRM_JOB_CARD_DIGITS' ||
     state.phase === 'OFFER_COMPLAINT' ||
-    state.phase === 'ASK_ANYTHING_ELSE'
+    state.phase === 'ASK_ANYTHING_ELSE' ||
+    state.phase === 'FOLLOWUP_RESOLUTION'
   ) {
     if (digit === '1') {
       return handleWorkerSpeech(withDtmf, 'हाँ', existingCases, {
@@ -1182,6 +1368,67 @@ export function handleWorkerSpeech(
       return {
         state: { ...cleanState, phase: 'AWAIT_INTENT' },
         effect: { speakText: pack.speech.greeting },
+      };
+    }
+
+    case 'FOLLOWUP_RESOLUTION': {
+      if (nlu.intent === 'confirm_yes' || nlu.intent === 'complaint') {
+        return finalizeFollowupResolution(cleanState, existingCases);
+      }
+      if (nlu.intent === 'goodbye') {
+        const bye = pack.speech.goodbye;
+        return {
+          state: {
+            ...cleanState,
+            phase: 'ENDED',
+            lastSystemSpoken: bye,
+            lastGuardrails: evaluateGuardrails(bye, cleanState.matchedCard),
+            transcript: appendEntry(cleanState.transcript, {
+              speaker: 'system',
+              text: bye,
+              language: cleanState.language,
+            }),
+          },
+          effect: { speakText: bye, endCall: true },
+        };
+      }
+      if (nlu.intent === 'confirm_no') {
+        const reschedule =
+          cleanState.language === 'mr-IN'
+            ? 'काही हरकत नाही, कागदपत्रे तयार झाल्यावर पुन्हा कॉल करा किंवा मी उद्या सकाळी पंचायत कार्यालयात भेटेन. अजून काही विचारायचे आहे का?'
+            : 'कोई बात नहीं जी, जब पासबुक और जॉब कार्ड तैयार हो जाए तो बताइएगा — मैं कल सुबह पंचायत भवन में भी मिल जाऊँगी। क्या अभी कोई और सवाल है?';
+        return {
+          state: {
+            ...cleanState,
+            phase: 'ASK_ANYTHING_ELSE',
+            lastSystemSpoken: reschedule,
+            lastGuardrails: evaluateGuardrails(reschedule, cleanState.matchedCard),
+            transcript: appendEntry(cleanState.transcript, {
+              speaker: 'system',
+              text: reschedule,
+              language: cleanState.language,
+            }),
+          },
+          effect: { speakText: reschedule },
+        };
+      }
+      // For any other unparsed utterance during follow-up, gently re-offer instant resolution
+      const gentleNudge =
+        cleanState.language === 'mr-IN'
+          ? 'मी तुमची दुरुस्ती आत्ताच पक्की करू का? “हो” बोला किंवा 1 दाबा.'
+          : 'क्या मैं अभी आपका सुधार पक्का करके केस हल कर दूँ? “हाँ” बोलें या कीपैड 1 दबाएँ।';
+      return {
+        state: {
+          ...cleanState,
+          lastSystemSpoken: gentleNudge,
+          lastGuardrails: evaluateGuardrails(gentleNudge, cleanState.matchedCard),
+          transcript: appendEntry(cleanState.transcript, {
+            speaker: 'system',
+            text: gentleNudge,
+            language: cleanState.language,
+          }),
+        },
+        effect: { speakText: gentleNudge },
       };
     }
 

@@ -24,6 +24,7 @@ import { getLanguagePack, LANGUAGE_PACKS } from '../data/languagePacks';
 import { HELPLINE_NUMBER } from '../data/mockJobCards';
 import type {
   CallMachineState,
+  GrievanceCase,
   SmsMessage,
   SupportedLanguage,
   VoiceProviderMode,
@@ -41,11 +42,16 @@ interface FeaturePhoneProps {
   micNotice: string | null;
   callSeconds: number;
   voiceMode: VoiceProviderMode;
+  geminiModelLabel: string | null;
+  pendingFollowupCase: GrievanceCase | null;
+  followupAutoCountdown: number | null;
   handsFreeEnabled: boolean;
   wakeInterim: string;
   smsMessages: SmsMessage[];
   onToggleHandsFree: () => void;
   onStartMissedCall: () => void;
+  onStartVolunteerFollowup: (caseItem?: GrievanceCase) => void;
+  onCancelFollowupAuto: () => void;
   onFastForwardCallback: () => void;
   onAnswerCall: () => void;
   onEndCall: () => void;
@@ -102,6 +108,10 @@ function getContextualHint(phase: CallMachineState['phase'], lang: SupportedLang
       return isMr
         ? 'कीपॅड दाबा: 1 (मजुरी माहिती) · 2 (ताईंशी बोला)'
         : 'कीपैड दबाएँ: 1 (मज़दूरी स्थिति) · 2 (दीदी से बात)';
+    case 'FOLLOWUP_RESOLUTION':
+      return isMr
+        ? 'बोला: “हो, तयार आहे” (किंवा कोणताही प्रश्न विचारा) · कीपॅड 1 (समस्या सोडवा)'
+        : 'बोलें: “हाँ, तैयार है — ठीक कर दीजिए” (या कोई भी सवाल पूछें) · कीपैड 1 (समस्या हल करें)';
     case 'ASK_ANYTHING_ELSE':
       return isMr
         ? 'बोला “नाही” किंवा थांबा (कॉल बंद होईल)'
@@ -122,11 +132,16 @@ export function FeaturePhone({
   micNotice,
   callSeconds,
   voiceMode,
+  geminiModelLabel,
+  pendingFollowupCase,
+  followupAutoCountdown,
   handsFreeEnabled,
   wakeInterim,
   smsMessages,
   onToggleHandsFree,
   onStartMissedCall,
+  onStartVolunteerFollowup,
+  onCancelFollowupAuto,
   onFastForwardCallback,
   onAnswerCall,
   onEndCall,
@@ -385,6 +400,63 @@ export function FeaturePhone({
                   </div>
                 )}
 
+                {/* Next-Day Savitri Didi Follow-Up Callback Banner (Closes the Loop Live!) */}
+                {pendingFollowupCase && (
+                  <div className="my-2 rounded-2xl border border-amber-300 bg-amber-50/90 p-2.5 text-left">
+                    {followupAutoCountdown !== null ? (
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-xs font-extrabold text-amber-950">
+                            <PhoneIncoming className="h-3.5 w-3.5 animate-bounce text-[var(--brand-green)]" />
+                            Next-Day Callback · Case #{pendingFollowupCase.caseId}
+                          </span>
+                          <span className="rounded-md bg-amber-200 px-1.5 py-0.5 font-mono text-[11px] font-extrabold text-amber-950">
+                            Ringing in {followupAutoCountdown}s
+                          </span>
+                        </div>
+                        <p className="font-script text-[11.5px] font-medium text-amber-900">
+                          {pendingFollowupCase.assignedVolunteer} is calling {pendingFollowupCase.workerName} to solve the wage issue live!
+                        </p>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => onStartVolunteerFollowup(pendingFollowupCase)}
+                            className="flex-1 rounded-xl bg-[var(--brand-green)] px-2.5 py-1.5 text-xs font-bold text-white hover:bg-[var(--brand-green-hover)]"
+                          >
+                            Ring Now
+                          </button>
+                          <button
+                            type="button"
+                            onClick={onCancelFollowupAuto}
+                            className="rounded-xl border border-amber-300 bg-white px-2.5 py-1.5 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+                          >
+                            Skip
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onStartVolunteerFollowup(pendingFollowupCase)}
+                        className="flex w-full items-center justify-between gap-2 text-left"
+                      >
+                        <div>
+                          <p className="text-xs font-extrabold text-amber-950">
+                            ⏩ Simulate {pendingFollowupCase.assignedVolunteer} Callback (Case #
+                            {pendingFollowupCase.caseId})
+                          </p>
+                          <p className="font-script text-[11px] text-amber-900/90">
+                            Answer Didi&apos;s next-day call or say “Savitri Didi call” to resolve live
+                          </p>
+                        </div>
+                        <span className="shrink-0 rounded-lg bg-[var(--brand-green)] px-2.5 py-1 text-[11px] font-bold text-white">
+                          Ring Now
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <div className="my-3 space-y-2">
                   <p className="text-xs font-semibold text-[var(--ink-secondary)]">
                     Toll-Free Missed Call Number
@@ -501,15 +573,29 @@ export function FeaturePhone({
             {callState.phase === 'INCOMING_RING' && (
               <div className="flex min-h-[330px] flex-col items-center justify-between py-4 text-center">
                 <div className="space-y-1">
-                  <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-[#14532D]">
+                  <span
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                      callState.callMode === 'volunteer_followup'
+                        ? 'bg-amber-100 text-amber-950'
+                        : 'bg-emerald-100 text-[#14532D]'
+                    }`}
+                  >
                     <PhoneIncoming className="h-3.5 w-3.5" />
-                    Incoming Callback
+                    {callState.callMode === 'volunteer_followup'
+                      ? `Next-Day Follow-Up · Case #${callState.activeCaseId ?? ''}`
+                      : 'Incoming Callback'}
                   </span>
                   <h2 className="font-script mt-2 text-2xl font-extrabold text-[var(--ink-primary)]">
-                    मज़दूरी साथी
+                    {callState.callMode === 'volunteer_followup'
+                      ? callState.language === 'mr-IN'
+                        ? 'सावित्री ताई · Village Saathi'
+                        : 'सावित्री दीदी · Village Saathi'
+                      : 'मज़दूरी साथी'}
                   </h2>
                   <p className="text-sm font-semibold text-[var(--ink-secondary)]">
-                    {pack.ui.incomingCallback}
+                    {callState.callMode === 'volunteer_followup'
+                      ? 'Live Resolution Call · Answer to fix your wage issue now'
+                      : pack.ui.incomingCallback}
                   </p>
                 </div>
 
@@ -568,9 +654,27 @@ export function FeaturePhone({
                               : 'Ready — बोलिए'}
                       </span>
                     </span>
-                    <span className="rounded-md bg-white px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-secondary)]">
-                      {callState.speechRate < 0.8 ? 'Slow 0.72x' : 'Calm Didi'}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      {callState.callMode === 'volunteer_followup' && (
+                        <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[10.5px] font-extrabold text-amber-950">
+                          Savitri Didi · #{callState.activeCaseId}
+                        </span>
+                      )}
+                      <span
+                        className="rounded-md bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-secondary)]"
+                        title={
+                          voiceMode === 'sarvam' && geminiModelLabel
+                            ? `Voice: Sarvam Saaras/Bulbul · Brain: Gemini (${geminiModelLabel})`
+                            : undefined
+                        }
+                      >
+                        {callState.speechRate < 0.8
+                          ? 'Slow 0.72x'
+                          : voiceMode === 'sarvam' && geminiModelLabel
+                            ? 'Sarvam + Gemini'
+                            : 'Calm Didi'}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="mt-1.5">
@@ -740,6 +844,25 @@ export function FeaturePhone({
                   </button>
                 </div>
 
+                {callState.phase === 'VOLUNTEER_HANDOVER' && pendingFollowupCase && (
+                  <div className="rounded-xl border border-amber-300 bg-amber-50 p-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-amber-950">
+                        {followupAutoCountdown !== null
+                          ? `⏩ Fast-forwarding to Savitri Didi's callback (${followupAutoCountdown}s)...`
+                          : `⏩ Ready to show Savitri Didi's next-day callback`}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onStartVolunteerFollowup(pendingFollowupCase)}
+                        className="shrink-0 rounded-lg bg-[var(--brand-green)] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[var(--brand-green-hover)]"
+                      >
+                        Ring Now
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 {micNotice && (
                   <p className="rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-medium text-amber-900">
                     {micNotice}
@@ -822,6 +945,40 @@ export function FeaturePhone({
               {item.label}
             </button>
           ))}
+          {callState.phase === 'FOLLOWUP_RESOLUTION' && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  onSubmitUtterance(
+                    callState.language === 'mr-IN'
+                      ? 'हो, तयार आहे — दुरुस्ती पक्की करा'
+                      : 'हाँ, तैयार है — ठीक कर दीजिए'
+                  )
+                }
+                className="font-script rounded-full border border-emerald-400 bg-emerald-50 px-2.5 py-1 text-xs font-bold text-[#14532D] hover:bg-emerald-100"
+              >
+                {callState.language === 'mr-IN'
+                  ? 'हो, तयार आहे — समस्या सोडवा'
+                  : 'हाँ, तैयार है — ठीक कर दीजिए'}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onSubmitUtterance(
+                    callState.language === 'mr-IN'
+                      ? 'पैसे किती दिवसांत खात्यात येतील?'
+                      : 'पैसा कितने दिन में खाते में आ जाएगा?'
+                  )
+                }
+                className="font-script rounded-full border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-950 hover:bg-amber-100"
+              >
+                {callState.language === 'mr-IN'
+                  ? 'पैसे किती दिवसांत येतील?'
+                  : 'पैसा कितने दिन में आएगा?'}
+              </button>
+            </>
+          )}
           {callState.phase === 'ASK_JOB_CARD_DIGITS' && (
             <button
               type="button"

@@ -31,6 +31,7 @@ interface VolunteerConsoleProps {
   selectedCaseId: string | null;
   onSelectCase: (caseId: string) => void;
   onUpdateCaseStatus: (caseId: string, nextStatus: CaseStatus) => void;
+  onCallWorkerAsVolunteer: (caseItem: GrievanceCase) => void;
   callState: CallMachineState;
   voiceMode: VoiceProviderMode;
   lastTtsMeta: { provider: 'sarvam' | 'browser'; cached: boolean; latencyMs: number } | null;
@@ -78,6 +79,7 @@ export function VolunteerConsole({
   selectedCaseId,
   onSelectCase,
   onUpdateCaseStatus,
+  onCallWorkerAsVolunteer,
   callState,
   voiceMode,
   lastTtsMeta,
@@ -387,6 +389,16 @@ export function VolunteerConsole({
                           {item.status !== 'Resolved' && (
                             <button
                               type="button"
+                              onClick={() => onCallWorkerAsVolunteer(item)}
+                              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-amber-700"
+                            >
+                              <PhoneForwarded className="h-3 w-3" />
+                              Call Worker
+                            </button>
+                          )}
+                          {item.status !== 'Resolved' && (
+                            <button
+                              type="button"
                               onClick={() => onUpdateCaseStatus(item.caseId, 'Resolved')}
                               className="inline-flex items-center gap-1 rounded-lg bg-[var(--brand-green)] px-2.5 py-1 text-[11px] font-bold text-white hover:bg-[var(--brand-green-hover)]"
                             >
@@ -475,14 +487,24 @@ export function VolunteerConsole({
                 </div>
 
                 {selectedCase.status !== 'Resolved' ? (
-                  <button
-                    type="button"
-                    onClick={() => onUpdateCaseStatus(selectedCase.caseId, 'Resolved')}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--brand-green)] px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-[var(--brand-green-hover)]"
-                  >
-                    <CheckCircle2 className="h-4 w-4" />
-                    <span>Mark Resolved &amp; Send Worker SMS</span>
-                  </button>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => onCallWorkerAsVolunteer(selectedCase)}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--brand-marigold)] px-4 py-3 text-sm font-extrabold text-amber-950 shadow-sm hover:bg-amber-500"
+                    >
+                      <PhoneForwarded className="h-4 w-4" />
+                      <span>Call Worker Now as {selectedCase.assignedVolunteer} (Solve Live)</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateCaseStatus(selectedCase.caseId, 'Resolved')}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-[var(--brand-green)] px-4 py-2.5 text-xs font-bold text-white shadow-sm hover:bg-[var(--brand-green-hover)]"
+                    >
+                      <CheckCircle2 className="h-4 w-4" />
+                      <span>Mark Resolved Directly &amp; Send Worker SMS</span>
+                    </button>
+                  </div>
                 ) : (
                   <div className="flex items-center gap-2 rounded-2xl border border-emerald-300 bg-emerald-50 px-3.5 py-2.5 text-xs font-bold text-[#14532D]">
                     <CheckCircle2 className="h-4 w-4 shrink-0" />

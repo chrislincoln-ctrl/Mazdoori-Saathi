@@ -36,6 +36,7 @@ export type CallPhase =
   | 'ASK_ANYTHING_ELSE'
   | 'KEYPAD_FALLBACK'
   | 'VOLUNTEER_HANDOVER'
+  | 'FOLLOWUP_RESOLUTION'
   | 'ENDED';
 
 /**
@@ -185,6 +186,7 @@ export interface GuardrailCheck {
 
 export interface CallMachineState {
   phase: CallPhase;
+  callMode?: 'helpline' | 'volunteer_followup';
   language: SupportedLanguage;
   callerPhone: string;
   matchedCard: MockJobCard | null;

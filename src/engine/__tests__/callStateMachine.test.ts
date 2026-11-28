@@ -7,13 +7,20 @@ import {
 } from '../../data/mockJobCards';
 import {
   answerIncomingCall,
+  answerVolunteerFollowupCall,
   createInitialCallState,
+  createVolunteerFollowupState,
   evaluateGuardrails,
   handleDtmfDigit,
   handleSilenceTimeout,
   handleWorkerSpeech,
 } from '../callStateMachine';
-import { analyzeUtterance, detectWakeActionLocal, extractDigitsFromSpeech } from '../nlu';
+import {
+  analyzeUtterance,
+  detectWakeActionLocal,
+  extractDigitsFromSpeech,
+  isVolunteerFollowupTrigger,
+} from '../nlu';
 
 describe('Mazdoori Saathi — Multilingual NLU & Number Parser', () => {
   it('maps Hindi, Hinglish, Awadhi, and Marathi wage phrases to wage_status', () => {
@@ -235,5 +242,33 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
     expect(sil12.state.phase).toBe('ENDED');
     expect(sil12.effect.endCall).toBe(true);
     expect(sil12.effect.createCase).toBeDefined();
+  });
+
+  it('closes the loop with Savitri Didi follow-up callback that resolves the case live on the phone', () => {
+    const seed = getInitialSeedCases();
+    const targetCase = seed.find((c) => c.status !== 'Resolved')!;
+
+    expect(isVolunteerFollowupTrigger('Savitri Devi call')).toBe(true);
+    expect(isVolunteerFollowupTrigger('Savitri Didi call lagao')).toBe(true);
+    expect(isVolunteerFollowupTrigger('मेरा पैसा नहीं आया')).toBe(false);
+
+    // 1. Phone rings with Savitri Didi's follow-up call
+    const ringing = createVolunteerFollowupState(targetCase, false);
+    expect(ringing.phase).toBe('INCOMING_RING');
+    expect(ringing.callMode).toBe('volunteer_followup');
+    expect(ringing.activeCaseId).toBe(targetCase.caseId);
+
+    // 2. Worker answers -> Savitri Didi explains what she prepared & asks to finalize
+    const answered = answerVolunteerFollowupCall(ringing, targetCase);
+    expect(answered.state.phase).toBe('FOLLOWUP_RESOLUTION');
+    expect(answered.effect.speakText).toContain('सावित्री');
+    expect(answered.state.lastGuardrails.noAdminJargon).toBe(true);
+
+    // 3. Worker confirms ("हाँ, तैयार है — ठीक कर दीजिए") -> case resolves LIVE + green status card!
+    const resolved = handleWorkerSpeech(answered.state, 'हाँ, तैयार है — ठीक कर दीजिए', seed);
+    expect(resolved.state.phase).toBe('ASK_ANYTHING_ELSE');
+    expect(resolved.effect.resolveCaseId).toBe(targetCase.caseId);
+    expect(resolved.state.statusCard?.tone).toBe('green');
+    expect(resolved.state.statusCard?.title).toContain('Problem Resolved');
   });
 });
