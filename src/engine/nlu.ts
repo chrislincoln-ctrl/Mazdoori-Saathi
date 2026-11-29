@@ -403,7 +403,10 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
   // Digits recognition when verifying unknown caller's job card
   if (options.expectingDigits && extractedDigits.length >= 4) {
     const rawConf = options.providerConfidence ?? 0.93;
-    const confidence = options.noisyLine ? Math.min(rawConf, 0.52) : rawConf;
+    const isDegradedNoisy =
+      options.noisyLine &&
+      (options.providerConfidence === undefined || options.providerConfidence < 0.6);
+    const confidence = isDegradedNoisy ? Math.min(rawConf, 0.52) : rawConf;
     return {
       rawTranscript,
       normalizedTranscript: normalized,
@@ -412,7 +415,7 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
       detectedLanguage: langCheck.detected,
       extractedDigits: extractedDigits.slice(-4),
       matchedPhrase: extractedDigits.slice(-4),
-      noisyDegraded: options.noisyLine,
+      noisyDegraded: isDegradedNoisy,
       latencyMs: Math.max(1, Math.round(options.latencyMs ?? performance.now() - start)),
     };
   }
@@ -450,10 +453,11 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
       ? Math.min(baseConf, options.providerConfidence)
       : baseConf;
 
-  // Noisy line demo simulation intentionally degrades voice confidence below 0.6
-  // (except explicit slow/repeat rescue commands or keypad DTMF which bypasses NLU).
+  // When noisyLine is active, ONLY degrade confidence if providerConfidence is absent
+  // (e.g. simulated no-mic noisy test) or genuinely < 0.6 — never discard clean live Sarvam STT!
   const shouldDegrade =
     options.noisyLine &&
+    (options.providerConfidence === undefined || options.providerConfidence < 0.6) &&
     matchedIntent !== 'slower' &&
     matchedIntent !== 'repeat';
 
@@ -489,10 +493,14 @@ const EXPLICIT_COMPLAINT_ACTION_REGEX =
 export function shouldRouteToConversationalAI(
   transcript: string,
   state: Pick<CallMachineState, 'phase' | 'identityVerified' | 'noisyLine' | 'callMode'>,
-  localIntent: IntentType
+  localIntent: IntentType,
+  resolvedConfidence?: number
 ): boolean {
   const cleaned = transcript.trim();
-  if (!cleaned || state.noisyLine) return false;
+  if (!cleaned) return false;
+  if (state.noisyLine && (resolvedConfidence === undefined || resolvedConfidence < 0.6)) {
+    return false;
+  }
 
   if (
     localIntent === 'repeat' ||

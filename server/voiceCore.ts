@@ -590,45 +590,89 @@ export async function runSttRequest(params: {
         ? 'utterance.wav'
         : params.fileName || 'utterance.webm';
 
-    const formData = new FormData();
     const audioBlob = new Blob([new Uint8Array(params.audioBytes)], {
       type: safeMime,
     });
-    formData.append('file', audioBlob, safeFileName);
-    formData.append('model', DEFAULT_STT_MODEL);
-    if (params.languageCode && params.languageCode !== 'auto') {
-      formData.append('language_code', params.languageCode);
+
+    const callSarvamSttOnce = async (langCode: string) => {
+      const formData = new FormData();
+      formData.append('file', audioBlob, safeFileName);
+      formData.append('model', DEFAULT_STT_MODEL);
+      if (langCode && langCode !== 'auto') {
+        formData.append('language_code', langCode);
+      }
+      formData.append('mode', params.mode || 'codemix');
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const upstream = await fetch(`${SARVAM_BASE}/speech-to-text`, {
+          method: 'POST',
+          headers: {
+            'api-subscription-key': params.apiKey,
+          },
+          body: formData,
+          signal: controller.signal,
+        });
+        clearTimeout(timeout);
+        if (!upstream.ok) {
+          const detail = await upstream.text().catch(() => upstream.statusText);
+          return { ok: false as const, status: upstream.status, message: detail.slice(0, 240) };
+        }
+        const data = (await upstream.json()) as {
+          transcript?: string;
+          language_code?: string;
+          language_probability?: number;
+        };
+        return { ok: true as const, data };
+      } catch (err) {
+        clearTimeout(timeout);
+        return {
+          ok: false as const,
+          status: 0,
+          networkError: err instanceof Error ? err.message : 'Sarvam STT request failed',
+        };
+      }
+    };
+
+    let attempt = await callSarvamSttOnce(params.languageCode || 'hi-IN');
+    if (
+      attempt.ok &&
+      !(attempt.data.transcript || '').trim() &&
+      params.languageCode !== 'unknown'
+    ) {
+      // Retry once with automatic language detection ('unknown') if first pass returned empty (e.g. English/mixed speech)
+      const retry = await callSarvamSttOnce('unknown');
+      if (retry.ok && (retry.data.transcript || '').trim()) {
+        attempt = retry;
+      }
     }
-    formData.append('mode', params.mode || 'codemix');
 
-    const upstream = await fetch(`${SARVAM_BASE}/speech-to-text`, {
-      method: 'POST',
-      headers: {
-        'api-subscription-key': params.apiKey,
-      },
-      body: formData,
-    });
-
-    if (!upstream.ok) {
-      const detail = await upstream.text().catch(() => upstream.statusText);
+    if (!attempt.ok) {
+      if ('networkError' in attempt && attempt.networkError) {
+        return {
+          status: 200,
+          body: {
+            ok: false,
+            fallback: true,
+            reason: 'network_error',
+            message: attempt.networkError,
+          },
+        };
+      }
       return {
         status: 200,
         body: {
           ok: false,
           fallback: true,
           reason: 'upstream_error',
-          status: upstream.status,
-          message: detail.slice(0, 240),
+          status: attempt.status,
+          message: attempt.message,
         },
       };
     }
 
-    const data = (await upstream.json()) as {
-      transcript?: string;
-      language_code?: string;
-      language_probability?: number;
-    };
-
+    const data = attempt.data;
     return {
       status: 200,
       body: {
@@ -639,7 +683,7 @@ export async function runSttRequest(params: {
         languageCode: data.language_code || params.languageCode,
         confidence:
           typeof data.language_probability === 'number'
-            ? Math.max(0.65, Math.min(0.99, data.language_probability))
+            ? Math.max(0.72, Math.min(0.99, data.language_probability))
             : 0.92,
         latencyMs: Date.now() - startedAt,
       },

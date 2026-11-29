@@ -759,6 +759,55 @@ export function handleDtmfDigit(
     }),
   };
 
+  const pack = getLanguagePack(state.language);
+
+  // Embedded hardware keypad shortcuts during any active call (except 4-digit job card entry):
+  // Key 4 = फिर से सुनें (Repeat), Key 5 = धीरे बोलें / सामान्य गति (Toggle Slow)
+  if (
+    state.phase !== 'ASK_JOB_CARD_DIGITS' &&
+    state.phase !== 'IDLE' &&
+    state.phase !== 'ENDED'
+  ) {
+    if (digit === '4') {
+      const reply = state.lastSystemSpoken || pack.speech.greeting;
+      return {
+        state: {
+          ...withDtmf,
+          lastGuardrails: evaluateGuardrails(reply, state.matchedCard),
+          transcript: appendEntry(withDtmf.transcript, {
+            speaker: 'system',
+            text: reply,
+            language: state.language,
+          }),
+        },
+        effect: { speakText: reply },
+      };
+    }
+    if (digit === '5') {
+      const nextRate = state.speechRate < 0.8 ? 0.96 : 0.72;
+      const prefix =
+        nextRate < 0.8
+          ? pack.speech.slowedConfirmation
+          : state.language === 'mr-IN'
+            ? 'हो, आता मी सामान्य वेगाने बोलते.'
+            : 'जी, अब मैं सामान्य गति से बोलूँगी।';
+      const reply = `${prefix} ${state.lastSystemSpoken || pack.speech.greeting}`;
+      return {
+        state: {
+          ...withDtmf,
+          speechRate: nextRate,
+          lastGuardrails: evaluateGuardrails(reply, state.matchedCard),
+          transcript: appendEntry(withDtmf.transcript, {
+            speaker: 'system',
+            text: reply,
+            language: state.language,
+          }),
+        },
+        effect: { speakText: reply },
+      };
+    }
+  }
+
   if (state.phase === 'KEYPAD_FALLBACK') {
     if (digit === '1') {
       return proceedToIdentityOrLookup(

@@ -344,4 +344,56 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
     expect(yesAnother.effect.speakText).not.toContain('मज़दूरी साथी');
     expect(yesAnother.effect.speakText).toContain('बताइए');
   });
+
+  it('supports keypad 4 (Repeat) & 5 (Slow toggle), 3s silence keypad prompt, and live STT in noisy line mode', () => {
+    const seed = getInitialSeedCases();
+    const sunita = MOCK_JOB_CARDS[0];
+    let state = answerIncomingCall(createInitialCallState(sunita.phoneNumber, true)).state;
+
+    // 1. Keypad 4 repeats lastSystemSpoken; Keypad 5 toggles speechRate 0.96 -> 0.72 -> 0.96
+    const rep4 = handleDtmfDigit(state, '4', seed);
+    expect(rep4.effect.speakText).toBe(state.lastSystemSpoken);
+
+    const slow5 = handleDtmfDigit(rep4.state, '5', seed);
+    expect(slow5.state.speechRate).toBeLessThan(0.8);
+    expect(slow5.effect.speakText).toContain('धीरे');
+
+    const normal5 = handleDtmfDigit(slow5.state, '5', seed);
+    expect(normal5.state.speechRate).toBeGreaterThan(0.9);
+
+    // 2. First silence timeout announces Keypad 4 & 5 options clearly
+    const silPrompt = handleSilenceTimeout(normal5.state, seed);
+    expect(silPrompt.effect.speakText).toContain('4');
+    expect(silPrompt.effect.speakText).toContain('5');
+
+    // 3. Noisy line with real Sarvam STT (providerConfidence >= 0.6) MUST NOT drop valid speech!
+    const cleanSpeechInNoise = analyzeUtterance('मेरा पैसा नहीं आया', {
+      currentLanguage: 'hi-IN',
+      noisyLine: true,
+      providerConfidence: 0.91,
+    });
+    expect(cleanSpeechInNoise.noisyDegraded).toBe(false);
+    expect(cleanSpeechInNoise.confidence).toBeGreaterThanOrEqual(0.85);
+    expect(
+      shouldRouteToConversationalAI(
+        'What documents do I need to carry?',
+        {
+          phase: 'ASK_ANYTHING_ELSE',
+          identityVerified: true,
+          noisyLine: true,
+          callMode: 'helpline',
+        },
+        'unknown',
+        cleanSpeechInNoise.confidence
+      )
+    ).toBe(true);
+
+    // 4. Simulated un-mic'd noisy turn (providerConfidence undefined) still degrades < 0.6 cleanly
+    const simulatedNoise = analyzeUtterance('मेरा पैसा नहीं आया', {
+      currentLanguage: 'hi-IN',
+      noisyLine: true,
+    });
+    expect(simulatedNoise.noisyDegraded).toBe(true);
+    expect(simulatedNoise.confidence).toBeLessThan(0.6);
+  });
 });

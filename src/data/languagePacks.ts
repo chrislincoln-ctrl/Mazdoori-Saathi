@@ -167,7 +167,7 @@ export const LANGUAGE_PACKS: Record<SupportedLanguage, LanguagePack> = {
       offerKeypadFallback:
         'जी, लाइन अभी भी कट रही है। आसान रहेगा — मज़दूरी की जानकारी के लिए 1 दबाइए, या सीधे दीदी से बात के लिए 2 दबाइए।',
       silenceReprompt:
-        'हेलो जी, क्या आप सुन पा रही हैं? आराम से अपनी मज़दूरी के बारे में बताइए।',
+        'जी, मैं सुन रही हूँ — फिर से सुनने के लिए 4 दबाएँ, और धीरे सुनने के लिए 5 दबाएँ। बताइए क्या मदद करूँ?',
       silenceGoodbye:
         'जी, अभी आवाज़ नहीं मिल पा रही है। चिंता मत कीजिए, हमारी दीदी खुद आपको वापस कॉल करेंगी। नमस्कार।',
       volunteerHandover: (volunteer, windowText) =>
@@ -313,7 +313,8 @@ export const LANGUAGE_PACKS: Record<SupportedLanguage, LanguagePack> = {
       lowConfidenceReprompt: 'आवाज स्पष्ट आला नाही, कृपया पुन्हा बोला.',
       offerKeypadFallback:
         'आवाज अजूनही स्पष्ट नाही. मजुरीच्या स्थितीसाठी 1 दाबा, किंवा ताईंशी बोलण्यासाठी 2 दाबा.',
-      silenceReprompt: 'तुम्हाला ऐकू येते का? कृपया तुमच्या मजुरीबद्दल बोला.',
+      silenceReprompt:
+        'मी ऐकत आहे — पुन्हा ऐकण्यासाठी 4 दाबा, आणि हळू ऐकण्यासाठी 5 दाबा. सांगा काय मदत करू?',
       silenceGoodbye: 'आवाज मिळाला नाही. आमच्या ताई तुम्हाला परत कॉल करतील. नमस्कार.',
       volunteerHandover: (volunteer, windowText) =>
         'काळजी करू नका. मी तुमचा कॉल ${volunteer} यांच्याकडे दिला आहे. त्या ${windowText} कॉल करतील.'

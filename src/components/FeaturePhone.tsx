@@ -4,7 +4,6 @@ import {
   BatteryFull,
   CheckCircle2,
   Clock,
-  Gauge,
   MessageSquareText,
   Mic,
   MicOff,
@@ -12,7 +11,6 @@ import {
   PhoneCall,
   PhoneIncoming,
   PhoneOff,
-  RotateCcw,
   Send,
   ShieldCheck,
   Signal,
@@ -69,8 +67,8 @@ const KEYPAD_KEYS: Array<{ digit: string; sub: string }> = [
   { digit: '1', sub: 'हाँ / Status' },
   { digit: '2', sub: 'मराठी / Didi' },
   { digit: '3', sub: 'DEF' },
-  { digit: '4', sub: 'GHI' },
-  { digit: '5', sub: 'JKL' },
+  { digit: '4', sub: 'फिर से' },
+  { digit: '5', sub: 'धीरे / Slow' },
   { digit: '6', sub: 'MNO' },
   { digit: '7', sub: 'PQRS' },
   { digit: '8', sub: 'TUV' },
@@ -266,7 +264,7 @@ export function FeaturePhone({
           <div className="flex items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--brand-green)] px-3.5 py-1.5 text-[11px] font-medium text-emerald-50">
             <div className="flex items-center gap-1.5">
               <Signal className="h-3.5 w-3.5" />
-              <span>{callState.noisyLine ? '2G Weak Signal' : 'BharatVoice · Free'}</span>
+              <span>{callState.noisyLine ? '2G Noisy · Noise-Filter ON' : 'BharatVoice · Free'}</span>
             </div>
             <div className="flex items-center gap-2">
               {isInActiveCall && (
@@ -788,22 +786,13 @@ export function FeaturePhone({
                   </motion.div>
                 )}
 
-                {/* Primary Voice Action Row: Pulsing Barge-In Mic + Repeat + Slow */}
-                <div className="grid grid-cols-3 gap-2 pt-1">
-                  <button
-                    type="button"
-                    onClick={onRepeatSpeech}
-                    className="flex flex-col items-center justify-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-elevated)] px-2 py-2.5 text-xs font-bold text-[var(--ink-primary)] hover:bg-[#e8decb]"
-                  >
-                    <RotateCcw className="h-4 w-4 text-[var(--brand-green)]" />
-                    <span className="font-script">{pack.ui.repeatButton}</span>
-                  </button>
-
+                {/* Primary Voice Action Row: Full-Width Pulsing Mic + Keypad 4/5 Legend */}
+                <div className="space-y-1.5 pt-1">
                   <motion.button
                     type="button"
                     onClick={onMicPress}
                     whileTap={{ scale: 0.95 }}
-                    className={`relative flex flex-col items-center justify-center gap-1 rounded-xl px-2 py-2.5 text-xs font-bold text-white shadow-md transition-colors ${
+                    className={`relative flex w-full items-center justify-center gap-2 rounded-xl px-3 py-2.5 text-sm font-bold text-white shadow-md transition-colors ${
                       isListening
                         ? 'bg-[var(--brand-marigold)] ring-4 ring-amber-400/40'
                         : 'bg-[var(--brand-green)] hover:bg-[var(--brand-green-hover)]'
@@ -823,25 +812,19 @@ export function FeaturePhone({
                             ? 'Stop & Send'
                             : 'Listening...'
                         : isSpeaking
-                          ? 'Barge-in'
-                          : 'Speak'}
+                          ? 'Barge-in · बीच में बोलें'
+                          : 'Speak · बोलें'}
                     </span>
                   </motion.button>
-
-                  <button
-                    type="button"
-                    onClick={onToggleSlowSpeed}
-                    className={`flex flex-col items-center justify-center gap-1 rounded-xl border px-2 py-2.5 text-xs font-bold transition-colors ${
-                      callState.speechRate < 0.8
-                        ? 'border-amber-500 bg-amber-100 text-amber-950'
-                        : 'border-[var(--border-strong)] bg-[var(--surface-elevated)] text-[var(--ink-primary)] hover:bg-[#e8decb]'
-                    }`}
-                  >
-                    <Gauge className="h-4 w-4 text-[var(--brand-marigold)]" />
-                    <span className="font-script">
-                      {callState.speechRate < 0.8 ? pack.ui.normalSpeedButton : pack.ui.slowButton}
-                    </span>
-                  </button>
+                  <p className="font-script text-center text-[11px] font-semibold text-[var(--ink-secondary)]">
+                    {callState.language === 'mr-IN'
+                      ? `कीपॅड 4: पुन्हा ऐका · कीपॅड 5: ${
+                          callState.speechRate < 0.8 ? 'सामान्य वेग (0.72x चालू)' : 'हळू बोला'
+                        }`
+                      : `कीपैड 4: फिर से सुनें · कीपैड 5: ${
+                          callState.speechRate < 0.8 ? 'सामान्य गति (0.72x चालू)' : 'धीरे बोलें'
+                        }`}
+                  </p>
                 </div>
 
                 {callState.phase === 'VOLUNTEER_HANDOVER' && pendingFollowupCase && (

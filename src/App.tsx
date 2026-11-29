@@ -174,8 +174,9 @@ export default function App() {
   }, [isInActiveCall]);
 
   useEffect(() => {
-    telephonyAudio.setNoisyLineStatic(isInActiveCall && callState.noisyLine);
-  }, [isInActiveCall, callState.noisyLine]);
+    // Duck simulated speaker static while mic is actively recording so speakers never drown out real voice!
+    telephonyAudio.setNoisyLineStatic(isInActiveCall && callState.noisyLine && !isListening);
+  }, [isInActiveCall, callState.noisyLine, isListening]);
 
   const clearAllCallTimers = useCallback(() => {
     if (callbackTimerRef.current !== null) {
@@ -233,10 +234,11 @@ export default function App() {
       return;
     }
 
+    const silenceDelayMs = callStateRef.current.silenceCount === 0 ? 3000 : 8000;
     silenceTimerRef.current = window.setTimeout(() => {
       const res = handleSilenceTimeout(callStateRef.current, casesRef.current);
       applyTransitionRef.current(res);
-    }, 6000);
+    }, silenceDelayMs);
   }, []);
 
   const applyTransition = useCallback(
@@ -422,7 +424,12 @@ export default function App() {
         // seamlessly in the SAME call without resetting to the initial greeting!
         const shouldUseHumanConverse =
           !walkthroughRunningRef.current &&
-          shouldRouteToConversationalAI(cleaned, current, localPreview.intent);
+          shouldRouteToConversationalAI(
+            cleaned,
+            current,
+            localPreview.intent,
+            localPreview.confidence
+          );
 
         // 1. Conversational / multi-question AI path -> Instant holding ack IN PARALLEL with Gemini/Sarvam + TTS!
         if (shouldUseHumanConverse) {
@@ -625,33 +632,40 @@ export default function App() {
       silenceTimerRef.current = null;
     }
 
-    void voiceAdapter.startListening(callStateRef.current.language, {
-      onInterim: (partial) => setInterimText(partial),
-      onLevel: (lvl) => setMicLevel(lvl),
-      onNoSpeech: () => {
-        setIsListening(false);
-        setMicLevel(0);
-        setInterimText('');
-        if (handsFreeRef.current && !walkthroughRunningRef.current) {
-          const res = handleSilenceTimeout(callStateRef.current, casesRef.current);
-          applyTransitionRef.current(res);
-        }
+    void voiceAdapter.startListening(
+      callStateRef.current.language,
+      {
+        onInterim: (partial) => setInterimText(partial),
+        onLevel: (lvl) => setMicLevel(lvl),
+        onNoSpeech: () => {
+          setIsListening(false);
+          setMicLevel(0);
+          setInterimText('');
+          if (handsFreeRef.current && !walkthroughRunningRef.current) {
+            const res = handleSilenceTimeout(callStateRef.current, casesRef.current);
+            applyTransitionRef.current(res);
+          }
+        },
+        onFinal: ({ transcript, confidence, latencyMs }) => {
+          setIsListening(false);
+          setMicLevel(0);
+          setInterimText('');
+          void submitWorkerUtterance(transcript, confidence, latencyMs);
+        },
+        onError: (msg) => {
+          setMicLevel(0);
+          setMicNotice(msg);
+        },
+        onEnd: () => {
+          setIsListening(false);
+          setMicLevel(0);
+        },
       },
-      onFinal: ({ transcript, confidence, latencyMs }) => {
-        setIsListening(false);
-        setMicLevel(0);
-        setInterimText('');
-        void submitWorkerUtterance(transcript, confidence, latencyMs);
-      },
-      onError: (msg) => {
-        setMicLevel(0);
-        setMicNotice(msg);
-      },
-      onEnd: () => {
-        setIsListening(false);
-        setMicLevel(0);
-      },
-    });
+      {
+        noSpeechTimeoutMs: callStateRef.current.silenceCount === 0 ? 3500 : 8000,
+        noisyLine: callStateRef.current.noisyLine,
+      }
+    );
   }, [submitWorkerUtterance]);
   startAutoListenRef.current = beginListeningTurn;
 

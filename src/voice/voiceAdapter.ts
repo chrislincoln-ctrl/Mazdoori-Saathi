@@ -58,15 +58,24 @@ function getSpeechRecognitionCtor(): (new () => BrowserSpeechRecognition) | null
 }
 
 /**
- * Downsamples Float32 PCM chunks into a crisp 16kHz 16-bit mono PCM WAV Blob.
- * Accepted natively by Sarvam Saaras v3 across every browser (no WebM/Opus MIME mismatches!).
+ * Downsamples Float32 PCM chunks into a crisp, noise-filtered, peak-normalized
+ * 16kHz 16-bit mono PCM WAV Blob accepted natively by Sarvam Saaras v3.
+ * - Trims dead leading silence (keeps ~400ms pre-roll before speech onset)
+ * - Applies a 100Hz high-pass filter to remove DC offset & laptop/fan rumble
+ * - Peak-normalizes soft laptop speech up to -2 dBFS (capped at +17 dB) with tanh soft limiting
  */
-function encodePcmToWav16k(chunks: Float32Array[], inputSampleRate: number): Blob {
+function encodePcmToWav16k(
+  chunks: Float32Array[],
+  inputSampleRate: number,
+  speechStartChunkIdx = 0
+): Blob {
+  const startIdx = Math.max(0, speechStartChunkIdx - 5);
+  const sliced = chunks.slice(startIdx);
   let totalLength = 0;
-  for (const c of chunks) totalLength += c.length;
+  for (const c of sliced) totalLength += c.length;
   const merged = new Float32Array(totalLength);
   let offset = 0;
-  for (const c of chunks) {
+  for (const c of sliced) {
     merged.set(c, offset);
     offset += c.length;
   }
@@ -74,7 +83,14 @@ function encodePcmToWav16k(chunks: Float32Array[], inputSampleRate: number): Blo
   const targetRate = 16000;
   const ratio = inputSampleRate / targetRate;
   const outLength = Math.max(1, Math.floor(merged.length / ratio));
-  const samples = new Int16Array(outLength);
+  const raw16k = new Float32Array(outLength);
+
+  // 1-pole 100Hz high-pass filter on 16kHz signal (removes hum & DC drift)
+  const hpAlpha = 0.96;
+  let prevX = 0;
+  let prevY = 0;
+  let maxAmp = 0;
+
   for (let i = 0; i < outLength; i++) {
     const start = Math.floor(i * ratio);
     const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
@@ -84,8 +100,20 @@ function encodePcmToWav16k(chunks: Float32Array[], inputSampleRate: number): Blo
       sum += merged[j];
       count += 1;
     }
-    const sample = count > 0 ? sum / count : merged[start] ?? 0;
-    const clamped = Math.max(-1, Math.min(1, sample));
+    const x = count > 0 ? sum / count : merged[start] ?? 0;
+    const y = hpAlpha * (prevY + x - prevX);
+    prevX = x;
+    prevY = y;
+    raw16k[i] = y;
+    const absY = Math.abs(y);
+    if (absY > maxAmp) maxAmp = absY;
+  }
+
+  const gain = maxAmp > 0.004 ? Math.min(7.0, 0.78 / maxAmp) : 1.0;
+  const samples = new Int16Array(outLength);
+  for (let i = 0; i < outLength; i++) {
+    const amplified = Math.tanh(raw16k[i] * gain);
+    const clamped = Math.max(-1, Math.min(1, amplified));
     samples[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
   }
 
@@ -817,7 +845,11 @@ class VoiceAdapterController {
     }
   }
 
-  async startListening(language: SupportedLanguage, callbacks: ListenCallbacks): Promise<void> {
+  async startListening(
+    language: SupportedLanguage,
+    callbacks: ListenCallbacks,
+    opts?: { noSpeechTimeoutMs?: number; noisyLine?: boolean }
+  ): Promise<void> {
     this.stopSpeaking();
     this.stopWakeListener();
     this.stopListening();
@@ -827,7 +859,7 @@ class VoiceAdapterController {
       typeof navigator !== 'undefined' &&
       navigator.mediaDevices
     ) {
-      const started = await this.startSarvamWavCaptureWithVad(language, callbacks);
+      const started = await this.startSarvamWavCaptureWithVad(language, callbacks, opts);
       if (started) return;
     }
 
@@ -835,13 +867,14 @@ class VoiceAdapterController {
   }
 
   /**
-   * Captures microphone PCM directly via Web Audio, encodes to 16kHz mono audio/wav
-   * (100% compatible with Sarvam Saaras v3 on Vercel & Docker), and runs minimum-tracking
-   * adaptive VAD so user NEVER has to press Stop!
+   * Captures microphone PCM directly via Web Audio speech-band filters (100Hz-3800Hz),
+   * encodes peak-normalized 16kHz mono audio/wav (100% compatible with Sarvam Saaras v3),
+   * and runs minimum-tracking adaptive VAD so user NEVER has to press Stop!
    */
   private async startSarvamWavCaptureWithVad(
     language: SupportedLanguage,
-    callbacks: ListenCallbacks
+    callbacks: ListenCallbacks,
+    opts?: { noSpeechTimeoutMs?: number; noisyLine?: boolean }
   ): Promise<boolean> {
     const AudioCtx =
       window.AudioContext ||
@@ -854,6 +887,7 @@ class VoiceAdapterController {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
+          channelCount: 1,
         },
       });
       this.mediaStream = stream;
@@ -865,12 +899,23 @@ class VoiceAdapterController {
       this.captureAudioCtx = audioCtx;
 
       const source = audioCtx.createMediaStreamSource(stream);
+      // Telephony voice bandpass (100Hz high-pass + 3800Hz low-pass) suppresses fan hum & high-frequency hiss
+      const hpFilter = audioCtx.createBiquadFilter();
+      hpFilter.type = 'highpass';
+      hpFilter.frequency.value = 100;
+
+      const lpFilter = audioCtx.createBiquadFilter();
+      lpFilter.type = 'lowpass';
+      lpFilter.frequency.value = 3800;
+
       const processor = audioCtx.createScriptProcessor(4096, 1, 1);
       // Connect through zero-gain node so ScriptProcessor fires without audible loopback echo!
       const muteGain = audioCtx.createGain();
       muteGain.gain.value = 0;
 
-      source.connect(processor);
+      source.connect(hpFilter);
+      hpFilter.connect(lpFilter);
+      lpFilter.connect(processor);
       processor.connect(muteGain);
       muteGain.connect(audioCtx.destination);
 
@@ -881,12 +926,13 @@ class VoiceAdapterController {
       const startedAt = Date.now();
       let stopped = false;
 
-      // Snappy minimum-tracking adaptive floor with patient 9s no-speech wait (never cuts off thinking callers!)
-      const MIN_SPEECH_RMS = 0.011;
-      const SILENCE_AFTER_SPEECH_MS = 820;
-      const NO_SPEECH_TIMEOUT_MS = 9000;
-      let noiseFloor = 0.008;
+      // Sensitive minimum-tracking adaptive floor + patient 1.25s pause window so multi-clause queries aren't clipped
+      const MIN_SPEECH_RMS = opts?.noisyLine ? 0.0085 : 0.007;
+      const SILENCE_AFTER_SPEECH_MS = 1250;
+      const NO_SPEECH_TIMEOUT_MS = opts?.noSpeechTimeoutMs ?? 4500;
+      let noiseFloor = 0.0045;
       let speechDetected = false;
+      let speechStartChunkIdx = 0;
       let speechStartTime = 0;
       let lastSpeechTime = 0;
 
@@ -895,6 +941,8 @@ class VoiceAdapterController {
         stopped = true;
         const sampleRate = audioCtx.sampleRate || 48000;
         const captured = pcmChunks.slice();
+        const hadSpeech = speechDetected;
+        const startChunk = speechStartChunkIdx;
         this.cleanupCaptureResources();
         callbacks.onLevel?.(0);
 
@@ -908,7 +956,7 @@ class VoiceAdapterController {
           return;
         }
 
-        const wavBlob = encodePcmToWav16k(captured, sampleRate);
+        const wavBlob = encodePcmToWav16k(captured, sampleRate, hadSpeech ? startChunk : 0);
         if (wavBlob.size < 1200) {
           callbacks.onEnd?.();
           callbacks.onNoSpeech?.();
@@ -944,6 +992,9 @@ class VoiceAdapterController {
                 provider: 'sarvam',
               });
             } else if (data.ok && !data.transcript?.trim()) {
+              if (hadSpeech) {
+                callbacks.onError?.('Could not catch that clearly — please speak a little closer to the mic.');
+              }
               callbacks.onNoSpeech?.();
             } else {
               callbacks.onError?.(
@@ -975,19 +1026,20 @@ class VoiceAdapterController {
         pcmChunks.push(copy);
 
         const rms = Math.sqrt(sumSq / input.length);
-        const visualLevel = Math.min(1, rms * 14);
+        const visualLevel = Math.min(1, rms * 16);
         callbacks.onLevel?.(visualLevel);
 
         const now = Date.now();
         // Track only quiet frames for ambient noise floor so speech never poisons threshold!
-        if (!speechDetected && rms < noiseFloor * 1.5) {
+        if (!speechDetected && rms < noiseFloor * 1.6) {
           noiseFloor = noiseFloor * 0.85 + rms * 0.15;
         }
-        const threshold = Math.max(MIN_SPEECH_RMS, Math.min(0.045, noiseFloor * 2.3));
+        const threshold = Math.max(MIN_SPEECH_RMS, Math.min(0.032, noiseFloor * 1.9));
 
         if (rms >= threshold) {
           if (!speechDetected) {
             speechDetected = true;
+            speechStartChunkIdx = Math.max(0, pcmChunks.length - 1);
             speechStartTime = now;
             callbacks.onSpeechDetected?.();
             callbacks.onInterim?.('Hearing you...');
@@ -1005,10 +1057,10 @@ class VoiceAdapterController {
         }
       };
 
-      // Hard max safety cap (10 seconds per continuous turn)
+      // Generous 15-second hard cap per continuous voice turn
       this.recordMaxTimer = window.setTimeout(() => {
         finalize(speechDetected, !speechDetected);
-      }, 10000);
+      }, 15000);
 
       return true;
     } catch {
