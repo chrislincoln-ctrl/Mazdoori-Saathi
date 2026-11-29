@@ -107,7 +107,10 @@ export default function App() {
   const [walkthroughRunning, setWalkthroughRunning] = useState(false);
   const [walkthroughStepLabel, setWalkthroughStepLabel] = useState('');
   const [walkthroughProgress, setWalkthroughProgress] = useState(0);
-  const walkthroughAbortRef = useRef<{ aborted: boolean }>({ aborted: false });
+  const walkthroughAbortRef = useRef<{ aborted: boolean; listeners: Array<() => void> }>({
+    aborted: false,
+    listeners: [],
+  });
 
   // Live refs for timers & async callbacks
   const callStateRef = useRef(callState);
@@ -131,6 +134,26 @@ export default function App() {
   const userTypingRef = useRef(false);
   const wakeProcessingRef = useRef(false);
   const latestCreatedCaseIdRef = useRef<string | null>(null);
+  const speechDoneResolveRef = useRef<(() => void) | null>(null);
+  const speechDonePromiseRef = useRef<Promise<void>>(Promise.resolve());
+
+  const resolveActiveSpeechWait = useCallback(() => {
+    const resolve = speechDoneResolveRef.current;
+    if (resolve) {
+      speechDoneResolveRef.current = null;
+      resolve();
+    }
+  }, []);
+
+  const abortActiveWalkthrough = useCallback(() => {
+    walkthroughAbortRef.current.aborted = true;
+    const listeners = walkthroughAbortRef.current.listeners.splice(0);
+    for (const notify of listeners) {
+      notify();
+    }
+    walkthroughRunningRef.current = false;
+    resolveActiveSpeechWait();
+  }, [resolveActiveSpeechWait]);
 
   useEffect(() => {
     saveCases(cases);
@@ -251,6 +274,7 @@ export default function App() {
       if (res.effect.createCase) {
         const created = res.effect.createCase;
         latestCreatedCaseIdRef.current = created.caseId;
+        casesRef.current = [created, ...casesRef.current];
         setCases((prev) => [created, ...prev]);
         setSelectedCaseId(created.caseId);
         setFollowupTargetCaseId(created.caseId);
@@ -300,39 +324,57 @@ export default function App() {
         voiceAdapter.stopWakeListener();
         setIsSpeaking(true);
 
+        resolveActiveSpeechWait();
+        let resolveSpeech!: () => void;
+        speechDonePromiseRef.current = new Promise<void>((resolve) => {
+          resolveSpeech = resolve;
+        });
+        speechDoneResolveRef.current = resolveSpeech;
+        const finishSpeechWait = () => {
+          if (speechDoneResolveRef.current === resolveSpeech) {
+            speechDoneResolveRef.current = null;
+          }
+          resolveSpeech();
+        };
+
         if (handsFreeRef.current) {
           setHandsFreeStatus('Didi is speaking... mic will auto-open when she finishes');
         }
-        void voiceAdapter.speak(spoken, res.state.language, res.state.speechRate, {
-          onMeta: (meta) => setLastTtsMeta(meta),
-          onStart: () => {
-            setIsSpeaking(true);
-          },
-          onEnd: () => {
-            setIsSpeaking(false);
-            if (!stillActive) {
-              // 2.2-second echo cooldown after a call ends so speaker tail NEVER triggers a phantom new call!
-              wakeRearmCooldownUntilRef.current = Date.now() + 2200;
-              maybeArmNextDayCallback();
-            }
-            if (userTypingRef.current) {
-              // Patiently wait while user is typing; do not disturb!
-              return;
-            }
-            if (stillActive && handsFreeRef.current && !walkthroughRunningRef.current) {
-              // 450ms echo-tail buffer so laptop speaker echo never re-triggers the mic!
-              autoListenTimerRef.current = window.setTimeout(() => {
-                startAutoListenRef.current();
-              }, 450);
-            } else if (stillActive) {
-              scheduleSilenceTimer(callStateRef.current.phase);
-            } else if (handsFreeRef.current) {
-              setHandsFreeStatus(
-                'Call complete · Say “Savitri Didi call” for follow-up or “Mazdoori Saathi shuru kar”'
-              );
-            }
-          },
-        });
+        void voiceAdapter
+          .speak(spoken, res.state.language, res.state.speechRate, {
+            onMeta: (meta) => setLastTtsMeta(meta),
+            onStart: () => {
+              setIsSpeaking(true);
+            },
+            onEnd: () => {
+              finishSpeechWait();
+              setIsSpeaking(false);
+              if (!stillActive) {
+                // 2.2-second echo cooldown after a call ends so speaker tail NEVER triggers a phantom new call!
+                wakeRearmCooldownUntilRef.current = Date.now() + 2200;
+                maybeArmNextDayCallback();
+              }
+              if (userTypingRef.current) {
+                // Patiently wait while user is typing; do not disturb!
+                return;
+              }
+              if (stillActive && handsFreeRef.current && !walkthroughRunningRef.current) {
+                // 450ms echo-tail buffer so laptop speaker echo never re-triggers the mic!
+                autoListenTimerRef.current = window.setTimeout(() => {
+                  startAutoListenRef.current();
+                }, 450);
+              } else if (stillActive) {
+                scheduleSilenceTimer(callStateRef.current.phase);
+              } else if (handsFreeRef.current) {
+                setHandsFreeStatus(
+                  'Call complete · Say “Savitri Didi call” for follow-up or “Mazdoori Saathi shuru kar”'
+                );
+              }
+            },
+          })
+          .finally(() => {
+            finishSpeechWait();
+          });
       } else if (stillActive) {
         if (handsFreeRef.current && !walkthroughRunningRef.current) {
           autoListenTimerRef.current = window.setTimeout(() => startAutoListenRef.current(), 300);
@@ -343,7 +385,7 @@ export default function App() {
         maybeArmNextDayCallback();
       }
     },
-    [scheduleSilenceTimer]
+    [resolveActiveSpeechWait, scheduleSilenceTimer]
   );
   applyTransitionRef.current = applyTransition;
 
@@ -702,7 +744,11 @@ export default function App() {
   const triggerIncomingRing = useCallback(
     (autoAnswer = false) => {
       clearAllCallTimers();
-      setCallState((prev) => ({ ...prev, phase: 'INCOMING_RING' }));
+      setCallState((prev) => {
+        const next = { ...prev, phase: 'INCOMING_RING' as const };
+        callStateRef.current = next;
+        return next;
+      });
       telephonyAudio.playIncomingRing();
 
       if (autoAnswer) {
@@ -1071,6 +1117,7 @@ export default function App() {
 
   const handleEndCall = useCallback(() => {
     clearAllCallTimers();
+    resolveActiveSpeechWait();
     voiceAdapter.stopSpeaking();
     voiceAdapter.stopListening();
     telephonyAudio.setNoisyLineStatic(false);
@@ -1079,7 +1126,7 @@ export default function App() {
     setIsChecking(false);
     setInterimText('');
     setCallState((prev) => ({ ...prev, phase: 'ENDED' }));
-  }, [clearAllCallTimers]);
+  }, [clearAllCallTimers, resolveActiveSpeechWait]);
 
   const handleTypingStateChange = useCallback(
     (typing: boolean) => {
@@ -1303,156 +1350,255 @@ export default function App() {
   );
 
   const handleResetDemo = useCallback(() => {
-    walkthroughAbortRef.current.aborted = true;
+    abortActiveWalkthrough();
     setWalkthroughRunning(false);
+    setWalkthroughStepLabel('');
+    setWalkthroughProgress(0);
+    setInterimText('');
     clearAllCallTimers();
     voiceAdapter.stopSpeaking();
     voiceAdapter.stopListening();
     const { cases: seedCases, sms } = resetDemoStorage();
     setCases(seedCases);
+    casesRef.current = seedCases;
+    latestCreatedCaseIdRef.current = null;
     setSelectedCaseId(seedCases[0]?.caseId ?? null);
     setSmsMessages(sms);
     const fresh = createInitialCallState(MOCK_JOB_CARDS[0].phoneNumber, false);
     setSelectedCallerPhone(MOCK_JOB_CARDS[0].phoneNumber);
     setCallState(fresh);
     callStateRef.current = fresh;
-  }, [clearAllCallTimers]);
+  }, [abortActiveWalkthrough, clearAllCallTimers]);
 
   const stopWalkthrough = useCallback(() => {
-    walkthroughAbortRef.current.aborted = true;
+    abortActiveWalkthrough();
+    clearAllCallTimers();
     setWalkthroughRunning(false);
     setWalkthroughStepLabel('');
     setWalkthroughProgress(0);
+    setInterimText('');
     voiceAdapter.stopSpeaking();
-  }, []);
+    telephonyAudio.setNoisyLineStatic(false);
+  }, [abortActiveWalkthrough, clearAllCallTimers]);
 
   const startWalkthrough = useCallback(async () => {
-    walkthroughAbortRef.current = { aborted: false };
-    const token = walkthroughAbortRef.current;
-    setWalkthroughRunning(true);
+    abortActiveWalkthrough();
+    clearAllCallTimers();
+    voiceAdapter.stopWakeListener();
+    voiceAdapter.stopListening();
+    voiceAdapter.stopSpeaking();
+    setIsListening(false);
+    setIsSpeaking(false);
+    setInterimText('');
+
+    const token = { aborted: false, listeners: [] as Array<() => void> };
+    walkthroughAbortRef.current = token;
     walkthroughRunningRef.current = true;
+    setWalkthroughRunning(true);
     setConsoleTab('queue');
+
+    // Start from a clean deterministic baseline so Sunita never gets a stale duplicate-case prefix
+    const { cases: seedCases, sms } = resetDemoStorage();
+    setCases(seedCases);
+    casesRef.current = seedCases;
+    setSelectedCaseId(seedCases[0]?.caseId ?? null);
+    setSmsMessages(sms);
+    latestCreatedCaseIdRef.current = null;
+    setFollowupTargetCaseId(null);
+
+    const sunitaCard = MOCK_JOB_CARDS[0];
+    const sunitaPhone = sunitaCard.phoneNumber;
+    const hiPack = getLanguagePack('hi-IN');
+
+    // Pre-warm Hindi TTS clips during Act 1 missed-call ring so playback starts in < 10ms
+    voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', 0.96);
+    voiceAdapter.prewarmTts(hiPack.speech.confirmIntentPhrase('पैसा नहीं आया'), 'hi-IN', 0.96);
+    voiceAdapter.prewarmTts(
+      hiPack.speech.confirmIdentity(
+        sunitaCard.workerNameLocalized['hi-IN'],
+        sunitaCard.villageLocalized['hi-IN']
+      ),
+      'hi-IN',
+      0.96
+    );
+    voiceAdapter.prewarmTts(hiPack.speech.statusRejected, 'hi-IN', 0.96);
+    voiceAdapter.prewarmTts(hiPack.speech.lowConfidenceReprompt, 'hi-IN', 0.96);
+
+    const abortPromise = new Promise<void>((resolve) => {
+      if (token.aborted) {
+        resolve();
+        return;
+      }
+      token.listeners.push(resolve);
+    });
 
     const wait = (ms: number) =>
       new Promise<void>((resolve) => {
-        window.setTimeout(resolve, ms);
+        if (token.aborted) {
+          resolve();
+          return;
+        }
+        const timerId = window.setTimeout(() => {
+          resolve();
+        }, ms);
+        token.listeners.push(() => {
+          window.clearTimeout(timerId);
+          resolve();
+        });
       });
 
-    const step = async (label: string, progress: number, fn: () => void, pauseMs: number) => {
+    const waitForSpeech = async (extraBreathMs = 650, maxCapMs = 24000) => {
+      if (token.aborted) return;
+      await Promise.race([speechDonePromiseRef.current, wait(maxCapMs), abortPromise]);
+      if (token.aborted) return;
+      await wait(extraBreathMs);
+    };
+
+    const runWorkerTurn = async (
+      label: string,
+      progress: number,
+      workerPreview: string,
+      utterance: string,
+      breathMs = 650
+    ) => {
       if (token.aborted) return;
       setWalkthroughStepLabel(label);
       setWalkthroughProgress(progress);
-      fn();
-      await wait(pauseMs);
+      setInterimText(workerPreview);
+      await wait(500);
+      if (token.aborted) return;
+      setInterimText('');
+      await submitWorkerUtterance(utterance);
+      await waitForSpeech(breathMs);
     };
 
-    const sunitaPhone = MOCK_JOB_CARDS[0].phoneNumber;
-    await step(
-      '1/7 · Sunita Devi dials toll-free missed call (2 rings -> callback)',
-      8,
-      () => {
-        setSelectedCallerPhone(sunitaPhone);
-        startMissedCall(sunitaPhone, false, false, false);
-      },
-      3600
-    );
-    await step(
-      '2/7 · Callback rings -> Sunita answers & hears calm Didi greeting',
-      20,
-      () => {
-        triggerIncomingRing(false);
-      },
-      1500
-    );
-    await step(
-      '2/7 · Answered — Hindi greeting (< 8s)',
-      28,
-      () => {
-        handleAnswer();
-      },
-      4400
-    );
-    await step(
-      '3/7 · Sunita asks in Hinglish/Hindi: “मेरा पैसा नहीं आया”',
-      38,
-      () => {
-        void submitWorkerUtterance('मेरा पैसा नहीं आया');
-      },
-      3800
-    );
-    await step(
-      '3/7 · Confirm-before-acting -> “हाँ” -> Identity gate asks name & village',
-      48,
-      () => {
-        void submitWorkerUtterance('हाँ');
-      },
-      3800
-    );
-    await step(
-      '4/7 · Identity verified -> Rejected wage explained in plain speech (no jargon)',
-      58,
-      () => {
-        void submitWorkerUtterance('हाँ');
-      },
-      5200
-    );
-    await step(
-      '5/7 · Sunita confirms complaint -> 4-digit Case ID read digit-by-digit + SMS sent',
-      68,
-      () => {
-        void submitWorkerUtterance('हाँ');
-      },
-      5800
-    );
+    try {
+      // Act 1/5: Missed Call -> Callback & Full Greeting
+      if (token.aborted) return;
+      setWalkthroughStepLabel('1/5 · Sunita dials toll-free missed call -> instant free callback');
+      setWalkthroughProgress(8);
+      setSelectedCallerPhone(sunitaPhone);
+      startMissedCall(sunitaPhone, false, false, true);
+      await wait(2300);
 
-    await step(
-      '6/7 · Noisy Line toggle ON -> confidence < 0.6 triggers reprompt & keypad offer',
-      78,
-      () => {
-        setConsoleTab('debug');
-        setCallState((prev) => {
-          const next = { ...prev, noisyLine: true, phase: 'AWAIT_INTENT' as const };
-          callStateRef.current = next;
-          return next;
-        });
-        void submitWorkerUtterance('paisa kab milega');
-      },
-      4000
-    );
-    await step(
-      '6/7 · 2nd noisy turn -> offers DTMF keypad (1 status / 2 Didi)',
-      86,
-      () => {
-        void submitWorkerUtterance('mazdoori status');
-      },
-      4200
-    );
+      if (token.aborted) return;
+      setWalkthroughStepLabel('1/5 · Callback rings -> Sunita answers & hears Didi greeting');
+      setWalkthroughProgress(18);
+      triggerIncomingRing(false);
+      await wait(1200);
 
-    await step(
-      '7/7 · Savitri Didi resolves case in Volunteer Console -> instant SMS on phone!',
-      95,
-      () => {
-        setCallState((prev) => ({ ...prev, noisyLine: false }));
-        setConsoleTab('queue');
-        const targetId = latestCreatedCaseIdRef.current ?? casesRef.current[0]?.caseId;
-        if (targetId) {
-          setSelectedCaseId(targetId);
-          handleUpdateCaseStatus(targetId, 'Resolved');
-        }
-      },
-      4200
-    );
+      if (token.aborted) return;
+      setWalkthroughStepLabel('1/5 · Answered — calm Hindi greeting (full audio)');
+      setWalkthroughProgress(26);
+      handleAnswer();
+      await waitForSpeech(650);
 
-    if (!token.aborted) {
-      setWalkthroughProgress(100);
-      setWalkthroughStepLabel('Walkthrough complete — try Hands-Free Voice or any caller chip!');
-      await wait(2400);
-      setWalkthroughRunning(false);
+      // Act 2/5: Voice Wage Query -> Confirm-Before-Acting -> Identity Gate
+      await runWorkerTurn(
+        '2/5 · Sunita asks: “मेरा पैसा नहीं आया” -> confirm before acting',
+        36,
+        'Sunita: “मेरा पैसा नहीं आया”',
+        'मेरा पैसा नहीं आया',
+        550
+      );
+
+      await runWorkerTurn(
+        '2/5 · Worker confirms “हाँ” -> privacy identity check (zero Aadhaar)',
+        46,
+        'Sunita: “हाँ”',
+        'हाँ',
+        550
+      );
+
+      // Act 3/5: Plain-Speech Diagnosis -> Complaint Filed + Case ID + SMS #1
+      await runWorkerTurn(
+        '3/5 · Identity verified -> rejected bank wage explained in plain Hindi',
+        56,
+        'Sunita: “हाँ, मैं ही हूँ”',
+        'हाँ',
+        650
+      );
+
+      await runWorkerTurn(
+        '3/5 · Complaint confirmed -> 4-digit Case ID read aloud + SMS #1',
+        66,
+        'Sunita: “हाँ, शिकायत दर्ज कर दीजिए”',
+        'हाँ',
+        750
+      );
+
+      // Act 4/5: 2G Noisy Line Safety Check + 5/5 Live Guardrails
+      if (token.aborted) return;
+      setWalkthroughStepLabel('4/5 · 2G Noisy Line test -> < 60% confidence triggers calm reprompt');
+      setWalkthroughProgress(76);
+      setConsoleTab('debug');
+      setCallState((prev) => {
+        const next = {
+          ...prev,
+          noisyLine: true,
+          phase: 'AWAIT_INTENT' as const,
+          lowConfidenceCount: 0,
+        };
+        callStateRef.current = next;
+        return next;
+      });
+      setInterimText('2G Noisy Line: “paisa kab milega”');
+      await wait(550);
+      if (token.aborted) return;
+      setInterimText('');
+      await submitWorkerUtterance('paisa kab milega');
+      await waitForSpeech(700);
+      if (token.aborted) return;
+      setCallState((prev) => {
+        const next = { ...prev, noisyLine: false };
+        callStateRef.current = next;
+        return next;
+      });
+
+      // Act 5/5: Closed-Loop Savitri Didi Live Follow-Up Call -> Problem Solved + Green Card + SMS #2
+      if (token.aborted) return;
+      setWalkthroughStepLabel(
+        '5/5 · Next day — Savitri Didi calls Sunita back from Volunteer Console'
+      );
+      setWalkthroughProgress(85);
+      setConsoleTab('queue');
+      startVolunteerFollowupCall(latestCreatedCaseIdRef.current ?? undefined, false);
+      await wait(1600);
+
+      if (token.aborted) return;
+      setWalkthroughStepLabel('5/5 · Savitri Didi explains Bank KYC fix ready for ₹2,844');
+      setWalkthroughProgress(91);
+      handleAnswer();
+      await waitForSpeech(650);
+
+      await runWorkerTurn(
+        '5/5 · Sunita confirms -> Case Resolved, Green Status Card & SMS #2!',
+        97,
+        'Sunita: “हाँ, ठीक कर दीजिए”',
+        'हाँ',
+        900
+      );
+
+      if (!token.aborted) {
+        setWalkthroughProgress(100);
+        setWalkthroughStepLabel(
+          'Walkthrough complete — Problem Resolved live! Try Hands-Free or any caller.'
+        );
+        await wait(1800);
+      }
+    } finally {
+      if (walkthroughAbortRef.current === token) {
+        walkthroughRunningRef.current = false;
+        setWalkthroughRunning(false);
+        setInterimText('');
+      }
     }
   }, [
+    abortActiveWalkthrough,
+    clearAllCallTimers,
     handleAnswer,
-    handleUpdateCaseStatus,
     startMissedCall,
+    startVolunteerFollowupCall,
     submitWorkerUtterance,
     triggerIncomingRing,
   ]);
