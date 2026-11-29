@@ -108,7 +108,7 @@ export function createInitialCallState(
     pendingConfirmText: null,
     pendingDigits: null,
     activeCaseId: matchedCard?.existingOpenCaseId ?? null,
-    speechRate: 0.96,
+    speechRate: 1.06,
     lastSystemSpoken: '',
     statusCard: null,
     lowConfidenceCount: 0,
@@ -812,9 +812,9 @@ export function handleDtmfDigit(
       };
     }
     if (digit === '5') {
-      const nextRate = state.speechRate < 0.8 ? 0.96 : 0.72;
+      const nextRate = state.speechRate < 0.85 ? 1.06 : 0.76;
       const prefix =
-        nextRate < 0.8
+        nextRate < 0.85
           ? pack.speech.slowedConfirmation
           : state.language === 'en-IN'
             ? 'Sure, I will speak at normal speed now.'
@@ -1048,7 +1048,7 @@ export function handleWorkerSpeech(
 
   // 2. Global voice controls: "धीरे बोलिए" (slow down) & "फिर से" (repeat)
   if (nlu.intent === 'slower') {
-    const slowedRate = 0.72;
+    const slowedRate = 0.76;
     const reply = `${pack.speech.slowedConfirmation} ${baseState.lastSystemSpoken || pack.speech.greeting}`;
     return {
       state: {

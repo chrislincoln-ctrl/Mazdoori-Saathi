@@ -688,6 +688,28 @@ async function callGeminiAudioStt(
   return null;
 }
 
+function normalizeAcronymsForCloudTts(text: string, languageCode: string): string {
+  const isEn = languageCode.toLowerCase().startsWith('en');
+  if (isEn) {
+    return text
+      .replace(/₹\s*([0-9,]+(?:\.[0-9]+)?)/g, '$1 rupees')
+      .replace(/\bMGNREGA\b|\bNREGA\b/gi, 'Manrega')
+      .replace(/\bVB-?G\s*RAM\s*G\b/gi, 'V B G Ram Jee')
+      .replace(/\bBC\s+Sakhi\b/gi, 'B C Sakhi')
+      .replace(/\bGRS\b/g, 'Gram Rozgar Sevak')
+      .replace(/\bBPO\b/g, 'Block Programme Officer')
+      .replace(/\bKYC\b/gi, 'K Y C')
+      .replace(/\bABPS\b/gi, 'bank seeding');
+  }
+  return text
+    .replace(/₹\s*([0-9,]+(?:\.[0-9]+)?)/g, '$1 रुपये')
+    .replace(/\bMGNREGA\b|\bNREGA\b/gi, 'मनरेगा')
+    .replace(/\bVB-?G\s*RAM\s*G\b/gi, 'वी बी जी राम जी')
+    .replace(/\bBC\s+Sakhi\b/gi, 'बीसी सखी')
+    .replace(/\bGRS\b/g, 'ग्राम रोज़गार सेवक')
+    .replace(/\bKYC\b/gi, 'के वाई सी');
+}
+
 async function callGeminiTts(
   text: string,
   languageCode: string,
@@ -700,8 +722,8 @@ async function callGeminiTts(
   const timeout = setTimeout(() => controller.abort(), 11000);
   const styleHint =
     pace < 0.85
-      ? 'slow, extra clear, calm warm Indian female helper voice speaking naturally'
-      : 'warm, calm, natural Indian female helper voice at moderate pace';
+      ? 'slow, extra clear, calm warm Indian female helper voice speaking clearly'
+      : 'natural, crisp, friendly Indian female helper voice speaking at a steady medium conversational pace';
 
   try {
     const res = await fetch(GEMINI_BETA_INTERACTIONS_URL, {
@@ -977,12 +999,13 @@ export async function runTtsRequest(params: {
     };
   }
 
-  const text = params.text.trim();
-  if (!text) {
+  const rawText = params.text.trim();
+  if (!rawText) {
     return { status: 400, body: { ok: false, error: 'Missing text for TTS.' } };
   }
 
-  const pace = Math.max(0.55, Math.min(1.5, Number(params.pace || 0.92)));
+  const text = normalizeAcronymsForCloudTts(rawText, params.languageCode || 'hi-IN');
+  const pace = Math.max(0.55, Math.min(1.5, Number(params.pace || 1.06)));
   const cacheKey = `${params.languageCode}|${pace.toFixed(2)}|${DEFAULT_TTS_MODEL}|${DEFAULT_TTS_SPEAKER}|${text}`;
   const cached = ttsAudioCache.get(cacheKey);
   if (cached) {

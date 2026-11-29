@@ -167,11 +167,11 @@ export default function App() {
     void voiceAdapter.checkServerStatus().then((status) => {
       setServerStatus(status);
       setVoiceMode(voiceAdapter.getActiveMode());
-      if (status.sarvamConfigured) {
+      if (status.sarvamConfigured || status.geminiConfigured) {
         // Pre-warm instant holding acknowledgements on page load so they play in <10ms on first turn
-        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', 0.96);
-        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['en-IN'], 'en-IN', 0.96);
-        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', 0.96);
+        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', 1.06);
+        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['en-IN'], 'en-IN', 1.06);
+        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', 1.06);
       }
     });
     return () => {
@@ -1224,7 +1224,7 @@ export default function App() {
   }, [beginListeningTurn, isInActiveCall]);
 
   const handleToggleSlow = useCallback(() => {
-    const nextRate = callStateRef.current.speechRate < 0.8 ? 0.96 : 0.72;
+    const nextRate = callStateRef.current.speechRate < 0.85 ? 1.06 : 0.76;
     setCallState((prev) => ({ ...prev, speechRate: nextRate }));
     callStateRef.current = { ...callStateRef.current, speechRate: nextRate };
     if (isInActiveCall && callStateRef.current.lastSystemSpoken) {
@@ -1413,18 +1413,18 @@ export default function App() {
     const hiPack = getLanguagePack('hi-IN');
 
     // Pre-warm Hindi TTS clips during Act 1 missed-call ring so playback starts in < 10ms
-    voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', 0.96);
-    voiceAdapter.prewarmTts(hiPack.speech.confirmIntentPhrase('पैसा नहीं आया'), 'hi-IN', 0.96);
+    voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', 1.06);
+    voiceAdapter.prewarmTts(hiPack.speech.confirmIntentPhrase('पैसा नहीं आया'), 'hi-IN', 1.06);
     voiceAdapter.prewarmTts(
       hiPack.speech.confirmIdentity(
         sunitaCard.workerNameLocalized['hi-IN'],
         sunitaCard.villageLocalized['hi-IN']
       ),
       'hi-IN',
-      0.96
+      1.06
     );
-    voiceAdapter.prewarmTts(hiPack.speech.statusRejected, 'hi-IN', 0.96);
-    voiceAdapter.prewarmTts(hiPack.speech.lowConfidenceReprompt, 'hi-IN', 0.96);
+    voiceAdapter.prewarmTts(hiPack.speech.statusRejected, 'hi-IN', 1.06);
+    voiceAdapter.prewarmTts(hiPack.speech.lowConfidenceReprompt, 'hi-IN', 1.06);
 
     const abortPromise = new Promise<void>((resolve) => {
       if (token.aborted) {

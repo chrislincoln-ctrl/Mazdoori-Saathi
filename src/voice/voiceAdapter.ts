@@ -242,7 +242,7 @@ class VoiceAdapterController {
    * Pre-warms TTS audio in the background (e.g. during missed-call ring/countdown)
    * so Didi's reply starts in < 5ms with zero dead air!
    */
-  prewarmTts(text: string, languageCode: SupportedLanguage, pace = 0.96): void {
+  prewarmTts(text: string, languageCode: SupportedLanguage, pace = 1.06): void {
     if (this.getActiveMode() !== 'sarvam' || !text.trim()) return;
     const cacheKey = `${languageCode}|${pace.toFixed(2)}|${text.trim()}`;
     if (this.clientAudioCache.has(cacheKey)) return;
@@ -400,7 +400,7 @@ class VoiceAdapterController {
    * eliminating the 4-5s dead air while the AI brain & TTS prepare a rich solution!
    * Returns a Promise that resolves once the brief holding line finishes (or immediately if not cached).
    */
-  playCachedHoldingLine(text: string, languageCode: SupportedLanguage, pace = 0.96): Promise<void> {
+  playCachedHoldingLine(text: string, languageCode: SupportedLanguage, pace = 1.06): Promise<void> {
     const cacheKey = `${languageCode}|${pace.toFixed(2)}|${text.trim()}`;
     const localHit = this.clientAudioCache.get(cacheKey);
     if (!localHit) {
@@ -500,6 +500,7 @@ class VoiceAdapterController {
       const localHit = this.clientAudioCache.get(cacheKey);
       let audioBase64 = localHit?.audioBase64;
       let mimeType = localHit?.mimeType || 'audio/wav';
+      let resolvedProvider: 'sarvam' | 'gemini' = localHit?.provider ?? 'sarvam';
 
       if (localHit) {
         callbacks?.onMeta?.({ provider: localHit.provider, cached: true, latencyMs: 3 });
@@ -534,8 +535,7 @@ class VoiceAdapterController {
         if (!data.ok || !data.audioBase64) return false;
         audioBase64 = data.audioBase64;
         mimeType = data.mimeType || 'audio/wav';
-        const resolvedProvider: 'sarvam' | 'gemini' =
-          data.provider === 'gemini' ? 'gemini' : 'sarvam';
+        resolvedProvider = data.provider === 'gemini' ? 'gemini' : 'sarvam';
         this.clientAudioCache.set(cacheKey, {
           audioBase64,
           mimeType,
@@ -562,6 +562,8 @@ class VoiceAdapterController {
 
       return await new Promise<boolean>((resolve) => {
         const audio = new Audio(blobUrl);
+        audio.playbackRate =
+          resolvedProvider === 'gemini' ? Math.max(0.75, Math.min(1.18, pace)) : 1.0;
         this.currentAudio = audio;
         const releaseUrl = () => {
           if (this.currentAudioUrl === blobUrl) {
@@ -592,6 +594,68 @@ class VoiceAdapterController {
     } catch {
       return false;
     }
+  }
+
+  private normalizeTextForTts(text: string, language: SupportedLanguage): string {
+    if (language === 'en-IN') {
+      return text
+        .replace(/₹\s*([0-9,]+(?:\.[0-9]+)?)/g, '$1 rupees')
+        .replace(/\bMGNREGA\b|\bNREGA\b/gi, 'Manrega')
+        .replace(/\bVB-?G\s*RAM\s*G\b/gi, 'V B G Ram Jee')
+        .replace(/\bBC\s+Sakhi\b/gi, 'B C Sakhi')
+        .replace(/\bGRS\b/g, 'Gram Rozgar Sevak')
+        .replace(/\bBPO\b/g, 'Block Programme Officer')
+        .replace(/\bKYC\b/gi, 'K Y C')
+        .replace(/\bABPS\b/gi, 'bank seeding');
+    }
+    return text
+      .replace(/₹\s*([0-9,]+(?:\.[0-9]+)?)/g, '$1 रुपये')
+      .replace(/\bMGNREGA\b|\bNREGA\b/gi, 'मनरेगा')
+      .replace(/\bVB-?G\s*RAM\s*G\b/gi, 'वी बी जी राम जी')
+      .replace(/\bBC\s+Sakhi\b/gi, 'बीसी सखी')
+      .replace(/\bGRS\b/g, 'ग्राम रोज़गार सेवक')
+      .replace(/\bKYC\b/gi, 'के वाई सी');
+  }
+
+  private selectBestBrowserVoice(
+    voices: SpeechSynthesisVoice[],
+    language: SupportedLanguage
+  ): SpeechSynthesisVoice | undefined {
+    const targetLower = language.toLowerCase();
+    const langPrefix = targetLower.split('-')[0];
+
+    const scoreVoice = (v: SpeechSynthesisVoice): number => {
+      const vLang = v.lang.toLowerCase();
+      const vName = v.name.toLowerCase();
+      let score = -1000;
+
+      if (vLang === targetLower) score = 100;
+      else if (vLang.startsWith(langPrefix)) score = 60;
+      else if (language === 'hi-IN' && vLang === 'en-in') score = 10;
+      else return -1000;
+
+      if (/natural|neural/.test(vName)) score += 45;
+      if (/google/.test(vName)) score += 35;
+      if (/swara|neerja|ananya|heera|kalpana|aditi|raveena|priya|female|samantha|aria|jenny/.test(vName)) {
+        score += 20;
+      }
+      if (!v.localService) score += 8;
+      if (/hemant|ravi|prabhat|madhur|david|mark|george/.test(vName)) {
+        score -= 25;
+      }
+      return score;
+    };
+
+    let bestVoice: SpeechSynthesisVoice | undefined;
+    let bestScore = -999;
+    for (const v of voices) {
+      const s = scoreVoice(v);
+      if (s > bestScore) {
+        bestScore = s;
+        bestVoice = v;
+      }
+    }
+    return bestVoice;
   }
 
   private splitIntoSpeechChunks(text: string): string[] {
@@ -657,7 +721,7 @@ class VoiceAdapterController {
       const utterance = new SpeechSynthesisUtterance(chunk);
       this.activeUtterance = utterance;
       utterance.lang = language;
-      utterance.rate = Math.max(0.65, Math.min(1.15, rate));
+      utterance.rate = Math.max(0.7, Math.min(1.25, rate));
       utterance.pitch = 1.02;
       if (matchedVoice) {
         utterance.voice = matchedVoice;
@@ -712,15 +776,9 @@ class VoiceAdapterController {
     const voices = await this.getBrowserVoicesWithWait(synth);
     if (genId !== this.speechGenerationId) return;
 
-    const langPrefix = language.split('-')[0].toLowerCase();
-    const matchedVoice =
-      voices.find((v) => v.lang.toLowerCase() === language.toLowerCase()) ||
-      voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
-      (language === 'hi-IN'
-        ? voices.find((v) => v.lang.toLowerCase() === 'en-in')
-        : undefined);
-
-    const chunks = this.splitIntoSpeechChunks(text);
+    const matchedVoice = this.selectBestBrowserVoice(voices, language);
+    const normalizedText = this.normalizeTextForTts(text, language);
+    const chunks = this.splitIntoSpeechChunks(normalizedText);
     callbacks?.onMeta?.({ provider: 'browser', cached: false, latencyMs: 12 });
     callbacks?.onStart?.();
 
