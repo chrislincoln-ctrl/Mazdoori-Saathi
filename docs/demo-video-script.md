@@ -1,52 +1,86 @@
-# Mazdoori Saathi — YouTube Demo Video Script (2m 45s)
+# Mazdoori Saathi (मज़दूरी साथी) — YouTube Live Demo Script (2m 45s)
 
-> **Rule**: Public or unlisted YouTube video, **3 minutes or less**, showing the product working live.  
-> **Prep before recording**:
-> 1. Put your `SARVAM_API_KEY` in local `.env` (gitignored) and run `npm run dev` (or `docker compose up`) so judges hear natural Indian Hindi & Marathi "Didi" voice via **Sarvam Bulbul TTS** + **Sarvam Saaras STT**.
-> 2. Open `http://localhost:3000` (or `5173` in dev) in Chrome at `1280×800` or `1440×900` so both panels fit cleanly side-by-side.
-> 3. Click **Reset** in the top bar before hitting record so the Volunteer Console starts clean with Kamla Devi's `#4821` and Shanti Devi's `#4794`.
+> **Competition Rule**: Public or Unlisted YouTube video, **maximum 3 minutes (3:00)**, showing a **real live voice interaction** with the product working end to end.  
+> *(Keep target runtime around **2 min 35 sec – 2 min 45 sec** so YouTube never pushes you past 3:00.)*
 
 ---
 
-## Shot-by-Shot Script (Target: 2 min 45 sec)
+## Pre-Recording Checklist (2 Minutes Before Hit Record)
 
-### 0:00 – 0:25 | The Problem & Hook
-- **On screen**: Full Mazdoori Saathi two-panel interface (Feature Phone on left, Volunteer Console on right).
-- **Voiceover**:
-  > "Over 13 crore rural MGNREGA workers are legally entitled to wages within 15 days — yet only 32% are paid on time, and 1 in 20 payments are rejected for technical errors. Workers like Sunita Devi have low literacy, basic feature phones, and no mobile data, so every blind trip to the bank or block office costs a full day's wage. Meet **Mazdoori Saathi** — a free missed-call voice helpline that answers in plain speech and connects stuck wages to a local village volunteer."
+1. **Open the live link**: Open **[https://mazdoorisaathi.vercel.app](https://mazdoorisaathi.vercel.app)** in Google Chrome or Microsoft Edge at `1280×800` or `1440×900` so both panels (BharatPhone 4G + Village Volunteer Console) fit cleanly side by side.
+2. **Audio routing**: Make sure your **system speaker volume is ~70%** and your microphone is clear, so your screen recorder (OBS / Windows Clipchamp / Xbox Game Bar) captures BOTH your spoken voice AND Didi's spoken replies.
+3. **Click `Reset`** in the top-right bar right before recording so Sunita Devi has no leftover cases from earlier runs (`Live Case Queue (2)` shows only Kamla Devi `#4821` and Shanti Devi `#4794`).
+4. **Use **Sunita Devi (Rejected · Hindi)** chip** (green active pill in the top caller bar) and leave `Noisy line: Off` to start.
 
-### 0:25 – 1:15 | Live Core Flow — Sunita Devi (Rejected Wage, Hindi + Hinglish)
+---
+
+## Exact Shot-by-Shot Script (2 Min 45 Sec Total)
+
+### Scene 1 (0:00 – 0:20) · Problem & Value Hook
+- **On Screen**: Full two-panel dashboard (`Mazdoori Saathi` at rest). Cursor highlights **Sunita Devi** + toll-free number `1800-11-6242`.
+- **What You Say (to mic)**:
+  > "Over 13 crore rural workers depend on MGNREGA wages, yet only 32% get paid on time and 1 in 20 payments fail for technical reasons. Workers like Sunita Devi have a basic 2G feature phone and no internet — losing an entire day's wage every time they visit a bank blind. This is **Mazdoori Saathi** — a free missed-call voice helpline that diagnoses stuck wages and resolves them with a village volunteer."
+
+---
+
+### Scene 2 (0:20 – 1:05) · Live Voice Call 1 + Multi-Question Language Switching
+- **Step 1**: Click **Give Missed Call** (`Call` / green button on phone). Let judges hear 2 ringback pulses and see `"5 सेकंड में कॉल आ रही है..."`.
+- **Step 2**: When incoming callback rings, click **Answer** (`कॉल उठाएँ`). Wait for Didi's Hindi greeting to finish.
+- **Step 3**: Click **Speak · बोलें** and speak into your mic:
+  - **You say**: `"मेरा पैसा नहीं आया।"`
+- **Step 4**: Didi confirms intent (*"आपकी समस्या है: पैसा नहीं आया, सही है ना?"*). Click **Speak** (or keep **Hands-Free: On** so you don't even click!) and say:
+  - **You say**: `"हाँ।"`
+- **Step 5**: Didi asks privacy identity gate (*"क्या आप गाँव रामपुर से सुनीता देवी बोल रही हैं?"* — note zero Aadhaar/account numbers revealed yet!).
+  - **You say**: `"हाँ, मैं ही हूँ।"`
+- **Step 6**: Didi explains plainly why bank returned ₹2,844 and offers to log a complaint.
+  - **You say**: `"हाँ, शिकायत दर्ज कर दीजिए।"`
+  - *Point out on screen*: 4-digit Case ID is read digit-by-digit, saved in **Live Case Queue** on the right, and **SMS #1** pops into the handset!
+- **Step 7 (Same-Call 2nd Question + Language Mirroring!)**: Still inside the SAME call, speak in English:
+  - **You say**: `"Okay, one more question. What documents do I need to carry to the bank tomorrow?"`
+  - *Point out on screen*: Language pill automatically mirrors to **EN**, and Didi answers in English in the exact same call (passbook, job card, Aadhaar photocopy for BC Sakhi KYC — zero hang-up/redial needed!).
+- **What You Say (Brief narration while SMS/Case appears)**:
+  > "Notice two things: she never leaked any Aadhaar or bank digits, logged a 4-digit case with an instant SMS, and immediately switched to English to answer my second question in the exact same call."
+
+---
+
+### Scene 3 (1:05 – 1:38) · Closed-Loop Savitri Didi Live Follow-Up Call (Problem Solved!)
+- **Action**: Click Sunita Devi's newly created case in **Active Grievance Queue**, scroll/point to **Call Worker Now as Savitri Didi (Solve Live)** in the bottom-right panel, and click it!
+- **Wait 1.5s**: Handset rings with **Savitri Didi · Case #XXXX** -> click **Answer**.
+- **Listen briefly**: Savitri Didi explains she spoke with the BC Sakhi at Aryavart Gramin Bank and asks to confirm releasing ₹2,844.
+- **You say into mic**:
+  - `"Okay yes, do my job."`
+- **On Screen Payoff**:
+  - Case flips immediately to **Resolved** (`Resolved + SMS` count increases).
+  - Handset Status Card turns **Green (`Problem Resolved!`)**.
+  - **Resolution SMS #2** chimes into the phone's **SMS inbox** (click `SMS` top-right of handset briefly to flash it!).
+- **What You Say (Narration)**:
+  > "We don't just report bad news — Savitri Didi calls back live, confirms the bank fix, flips the worker's case to Resolved, and sends a confirmation SMS straight to the feature phone."
+
+---
+
+### Scene 4 (1:38 – 2:15) · 2G Noisy Line, Hardware Keypad (3/4/5) & Debug Guardrails
 - **Action**:
-  1. Ensure **Sunita Devi (Rejected · Hindi)** chip is selected.
-  2. Click **Give Missed Call** → let judges hear the 2 Indian ringback pulses and see `"Missed call received. Calling you back."` (5s countdown).
-  3. Incoming callback rings → click **Answer**. Let Didi greet in Hindi: *"नमस्कार, मैं मज़दूरी साथी हूँ..."*
-  4. Click **Speak** (live mic) and say: **"मेरा पैसा नहीं आया"** *(or Hinglish: **"payment pending hai kya"**)*.
-  5. Show **confirm-before-acting**: Didi asks *"आपने कहा: पैसा नहीं आया, सही है?"* → say **"हाँ"**.
-  6. Show **privacy identity gate**: Didi asks *"क्या आप सुनीता देवी, गाँव रामपुर हैं?"* (note nothing was revealed before confirmation!) → say **"हाँ"**.
-  7. Didi explains in plain speech (no FTO/muster roll jargon!): *"बैंक ने पैसा लौटा दिया, क्योंकि खाता जॉब कार्ड से नहीं मिला। मैं शिकायत दर्ज कर दूँ?"* — Red status card appears with ₹2,844 and data freshness timestamp.
-  8. Say **"हाँ"** → Didi creates a 4-digit case, reads the Case ID **digit-by-digit**, names Savitri Didi + callback window, and the **SMS counter pops up**!
+  1. Switch right panel to **Voice & NLU Debug**.
+  2. Click **Noisy line: Off -> On** in the top bar (show rural static resilience) and trigger a speech/keypad turn — point out **5 Safety Guardrails (all Pass)** and the **Sarvam AI + Gemini failover** readout.
+  3. Tap hardware keypad **`5` (`धीरे / Slow`)** and **`4` (`फिर से / Repeat`)** on the phone to show built-in accessibility without cluttering tiny feature-phone screens (`3` = No).
+  4. Turn **Noisy line: Off**.
+- **What You Say**:
+  > "On noisy rural lines, if confidence drops below 60% it falls back smoothly to hardware DTMF keys 1 through 5 — including 4 to Repeat and 5 for Slow mode — while our backend fails over automatically from Sarvam AI to Gemini 3.5 Flash-Lite and Gemini 3.8 TTS so the helpline never goes down."
 
-### 1:15 – 1:45 | Noisy Rural Line Recovery + Barge-In + Slow Speed
+---
+
+### Scene 5 (2:15 – 2:45) · Delay Compensation, Regional Packs & Zero-Key Docker Close
 - **Action**:
-  1. Click **Voice & NLU Debug** tab on the right panel.
-  2. Toggle **Noisy Line: On** in the top bar (judges hear faint rural line static).
-  3. Trigger a speech turn → show **confidence dropping below 60% (red bar)** → Didi reprompts *"आवाज़ साफ़ नहीं आई, कृपया दोबारा बोलिए।"*
-  4. Second noisy turn → Didi automatically offers **DTMF Keypad fallback (`1` for status, `2` for Didi)**.
-  5. Press **`1`** on the tactile feature-phone keypad to recover immediately — and briefly tap **धीरे बोलें (Slow)** or **Barge-in** to show interruption!
-  6. Turn **Noisy Line: Off**.
+  1. Switch right panel to **Live Case Queue**.
+  2. Click **Kamla Devi (Late · Case #4821)** chip in the top bar -> point out **0.05%/day statutory delay compensation** after Day 16 and **Copy Block-Office Escalation Slip**.
+  3. Briefly hover/click **Value & Usability Evidence** tab or the **Voice Adapter** pill in the top bar.
+- **What You Say (Closing)**:
+  > "Mazdoori Saathi supports Hindi, English, Marathi, Bengali, Telugu, and Tamil, tracks statutory 0.05% delay compensation automatically, and starts in one command via `docker compose up` with zero secret API keys required. Because a missed call should be enough to claim what you earned. Thank you."
 
-### 1:45 – 2:10 | Instant Language Switch (Marathi) + Returning Caller (#4821)
-- **Action**:
-  1. Click **Lakshmi Bai (Paid · Marathi)** chip → start missed call / click **Ring now** → Answer → press **`2`** on keypad (or say **"मराठी"**) → Didi switches immediately to Marathi and confirms ₹3,120 Paid (Green card + ledger freshness guardrail).
-  2. *(Quick 10s mention)* Point to **Kamla Devi (Late · #4821)** chip (calculates exact 0.05%/day delay compensation after Day 16 and reads open case status first) and **Unknown Number** chip (last 4 job-card digits in Hindi words).
+---
 
-### 2:10 – 2:35 | Closing the Loop — Volunteer ("Saathi") Console → Worker SMS
-- **Action**:
-  1. Switch right panel back to **Live Case Queue**.
-  2. Click Sunita Devi's newly created case → highlight the **Suggested Follow-Up Script** in Hindi + English (and point out **Zero Aadhaar / Bank # Privacy Shield**).
-  3. Click **Resolve & SMS** → immediately open the **SMS inbox** on the feature phone to show the localized resolution SMS arriving live!
-
-### 2:35 – 2:45 | Zero-Key Docker Architecture & Wrap-Up
-- **Action**: Click the Voice Adapter badge briefly to show **Browser Zero-Key Mode** + **Sarvam AI (Saaras + Bulbul)** pluggable adapter.
-- **Voiceover**:
-  > "Mazdoori Saathi runs in one Docker command with zero API keys using browser voice, and seamlessly upgrades to Sarvam AI Saaras and Bulbul when configured. Because a missed call should be enough to claim what you earned. Thank you."
+## Need Me to Edit Your Raw Screen Recording to Under 3 Minutes?
+Once you record your screen (`.mp4`, `.mkv`, or `.webm`), drop or share the file path here! Using `ffmpeg` locally, I can:
+1. Trim pauses/hesitations to keep runtime strictly **2:30 – 2:55** (`<= 3:00`).
+2. Normalize your mic + Didi's spoken audio (`loudnorm`) so every word is crystal clear to judges.
+3. Export a clean `1920×1080` H.264 YouTube-ready `.mp4` with optional crisp title/section lower-thirds.
