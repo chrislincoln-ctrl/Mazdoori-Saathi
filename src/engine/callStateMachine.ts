@@ -1365,9 +1365,25 @@ export function handleWorkerSpeech(
       if (nlu.intent === 'complaint') {
         return createComplaintCase(cleanState, existingCases);
       }
+      // NEVER re-introduce "Namaste, main Mazdoori Saathi..." mid-call!
+      // Instead warmly invite the worker's next question while preserving verified state.
+      const inviteNext =
+        cleanState.language === 'mr-IN'
+          ? 'हो नक्की सांगा, तुमची दुसरी कोणती अडचण किंवा प्रश्न आहे? मी इथेच ऐकत आहे.'
+          : 'जी बिल्कुल बताइए, आपकी दूसरी क्या समस्या या सवाल है? मैं यहीं सुन रही हूँ।';
       return {
-        state: { ...cleanState, phase: 'AWAIT_INTENT' },
-        effect: { speakText: pack.speech.greeting },
+        state: {
+          ...cleanState,
+          phase: 'ASK_ANYTHING_ELSE',
+          lastSystemSpoken: inviteNext,
+          lastGuardrails: evaluateGuardrails(inviteNext, cleanState.matchedCard),
+          transcript: appendEntry(cleanState.transcript, {
+            speaker: 'system',
+            text: inviteNext,
+            language: cleanState.language,
+          }),
+        },
+        effect: { speakText: inviteNext },
       };
     }
 

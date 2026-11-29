@@ -18,8 +18,10 @@ import {
 } from './engine/callStateMachine';
 import {
   analyzeUtterance,
+  answerWorkerQuestionLocally,
   detectWakeActionLocal,
   isVolunteerFollowupTrigger,
+  shouldRouteToConversationalAI,
 } from './engine/nlu';
 import type {
   CallMachineState,
@@ -415,38 +417,16 @@ export default function App() {
           latencyMs,
         });
 
-        // Trigger rich conversational Didi ONLY for actual open-ended advice/worksite/document/rule/solution questions
-        // (NEVER hijack core Yes/No, wage_status, complaint, or identity verification turns!)
-        const isOpenQuestion =
-          /कागज़|कागज|पासबुक|आधार|ठेकेदार|मेट|रोज़गार सेवक|मुआवज़ा|मुआवजा|कितने दिन|कैसे मिलेगा|क्या ले जाना|क्या लेकर|किस काम|कौन सा काम|क्या करूँ|क्या करूं|कैसे ठीक|समाधान|उपाय|बैंक वाले|ऑफिस|ब्लॉक|प्रधान|सरपंच|शिकायत कैसे|फायदे|लाभ|नियम|अधिकार|documents?|carry|bring|passbook|aadhaar|contractor|supervisor|mate|worksite|compensation|how many days|what should i|how do i|help me|solution|fix|why is|why was|what can i do|benefits?|rules?|entitlement|bank branch|block office|panchayat/i.test(
-            cleaned
-          ) ||
-          (current.identityVerified &&
-            (current.phase === 'OFFER_COMPLAINT' || current.phase === 'ASK_ANYTHING_ELSE') &&
-            /[?？]|क्यों|कैसे|कहाँ|कहां|कौन|क्या करना|why|how|where|who|what should/i.test(cleaned));
-
-        const isFollowupQuestion =
-          current.phase === 'FOLLOWUP_RESOLUTION' &&
-          localPreview.intent !== 'confirm_yes' &&
-          localPreview.intent !== 'confirm_no' &&
-          localPreview.intent !== 'goodbye' &&
-          localPreview.intent !== 'repeat' &&
-          localPreview.intent !== 'slower' &&
-          localPreview.intent !== 'switch_language';
-
+        // Unified multi-question conversational router:
+        // Answers ANY follow-up question, 2nd/3rd problem, bank/document/rule/worksite query
+        // seamlessly in the SAME call without resetting to the initial greeting!
         const shouldUseHumanConverse =
           !walkthroughRunningRef.current &&
-          !current.noisyLine &&
-          (isOpenQuestion ||
-            isFollowupQuestion ||
-            (localPreview.intent === 'unknown' &&
-              current.phase !== 'VERIFY_IDENTITY' &&
-              current.phase !== 'ASK_JOB_CARD_DIGITS'));
+          shouldRouteToConversationalAI(cleaned, current, localPreview.intent);
 
-        // 1. Open-ended human question OR conversational follow-up -> Play instant holding ack while Brain + TTS prepare!
+        // 1. Conversational / multi-question AI path -> Instant holding ack IN PARALLEL with Gemini/Sarvam + TTS!
         if (shouldUseHumanConverse) {
           const holdText = HOLDING_ACK_PHRASES[current.language] ?? HOLDING_ACK_PHRASES['hi-IN'];
-          // Instant holding acknowledgement (< 10ms from cache!) runs IN PARALLEL with LLM + TTS fetch!
           setIsSpeaking(true);
           setInterimText(holdText);
           const holdingDonePromise = voiceAdapter.playCachedHoldingLine(
@@ -455,14 +435,26 @@ export default function App() {
             current.speechRate
           );
 
+          // Only run state-machine intent re-classification on UNVERIFIED unknown turns in AWAIT_INTENT
+          // (so verified follow-up questions NEVER get hijacked back into the rigid 1-question flow!)
           let handledByStateMachine = false;
-          if (!isOpenQuestion && !isFollowupQuestion && localPreview.intent === 'unknown') {
+          if (
+            !current.identityVerified &&
+            current.phase === 'AWAIT_INTENT' &&
+            localPreview.intent === 'unknown'
+          ) {
             const aiRes = await voiceAdapter.understandWithGenAI(
               cleaned,
               current.phase,
               current.language
             );
-            if (aiRes && aiRes.intent !== 'unknown') {
+            if (
+              aiRes &&
+              (aiRes.intent === 'wage_status' ||
+                aiRes.intent === 'complaint' ||
+                aiRes.intent === 'switch_language' ||
+                aiRes.intent === 'goodbye')
+            ) {
               handledByStateMachine = true;
               await holdingDonePromise;
               setIsSpeaking(false);
@@ -494,7 +486,7 @@ export default function App() {
                 : 0;
             const recentHistory = current.transcript
               .filter((t) => t.speaker === 'worker' || t.speaker === 'system')
-              .slice(-6)
+              .slice(-8)
               .map((t) => ({ speaker: t.speaker, text: t.text }));
 
             const human = await voiceAdapter.converseAsDidi({
@@ -527,24 +519,35 @@ export default function App() {
                 : { verified: false },
             });
 
-            if (human?.reply) {
+            // Guaranteed local domain FAQ fallback if cloud LLM is offline / zero-key Docker mode
+            const finalReply =
+              human?.reply ??
+              answerWorkerQuestionLocally(cleaned, current.language, card, current.identityVerified);
+
+            if (finalReply) {
               // Pre-warm the real reply audio while holding phrase finishes so handoff is seamless!
-              voiceAdapter.prewarmTts(human.reply, current.language, current.speechRate);
+              voiceAdapter.prewarmTts(finalReply, current.language, current.speechRate);
               await holdingDonePromise;
               setIsSpeaking(false);
               setInterimText('');
               setIsChecking(false);
               const updated: CallMachineState = {
                 ...callStateRef.current,
+                phase:
+                  callStateRef.current.phase === 'FOLLOWUP_RESOLUTION'
+                    ? 'FOLLOWUP_RESOLUTION'
+                    : callStateRef.current.identityVerified
+                      ? 'ASK_ANYTHING_ELSE'
+                      : callStateRef.current.phase,
                 silenceCount: 0,
                 failedIntentCount: 0,
-                lastSystemSpoken: human.reply,
+                lastSystemSpoken: finalReply,
                 lastNlu: {
                   ...localPreview,
                   confidence: 0.95,
-                  latencyMs: human.latencyMs,
-                  nluSource: human.provider,
-                  modelName: human.model,
+                  latencyMs: human?.latencyMs ?? 5,
+                  nluSource: human?.provider ?? 'local-rules',
+                  modelName: human?.model ?? 'rural-faq-fallback',
                 },
                 transcript: [
                   ...callStateRef.current.transcript,
@@ -565,7 +568,7 @@ export default function App() {
                   {
                     id: `${Date.now()}-s`,
                     speaker: 'system',
-                    text: human.reply,
+                    text: finalReply,
                     language: current.language,
                     timestamp: new Date().toLocaleTimeString('en-IN', {
                       hour: '2-digit',
@@ -576,7 +579,7 @@ export default function App() {
                   },
                 ],
               };
-              applyTransition({ state: updated, effect: { speakText: human.reply } });
+              applyTransition({ state: updated, effect: { speakText: finalReply } });
               return;
             }
             await holdingDonePromise;

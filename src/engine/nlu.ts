@@ -1,5 +1,7 @@
 import type {
+  CallMachineState,
   IntentType,
+  MockJobCard,
   NluResult,
   SupportedLanguage,
   UnderstandResult,
@@ -471,6 +473,166 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
     latencyMs: Math.max(1, Math.round(options.latencyMs ?? performance.now() - start)),
     nluSource: 'local-rules',
   };
+}
+
+const OPEN_QUESTION_REGEX =
+  /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|डॉक्यूमेंट्स|पेपर|पासबुक|आधार|जॉब\s*कार्ड\s*(खो|गुम|नया|कैसे|बदल|नाम|बनवा|ले|साथ)|ठेकेदार|मेट|रोज़गार\s*सेवक|रोजगार\s*सेवक|मुआवज़ा|मुआवजा|कितने\s*दिन|कितना\s*दिन|कितने\s*बजे|कब\s*तक|कैसे\s*मिलेगा|क्या\s*ले\s*जाना|क्या\s*लेकर|क्या\s*ले\s*जाऊ|किस\s*काम|कौन\s*सा\s*काम|क्या\s*करूँ|क्या\s*करूं|कैसे\s*ठीक|समाधान|उपाय|एक\s*और\s*(समस्या|सवाल|प्रॉब्लम|दिक्कत|बात)|दूसरा\s*सवाल|दूसरी\s*समस्या|बैंक\s*(जा|जाना|जाने|वाले|ब्रांच|शाखा|खाता\s*बदल)|ऑफिस|ब्लॉक|प्रधान|सरपंच|शिकायत\s*कैसे|फायदे|लाभ|नियम|अधिकार|फीस|पैसे\s*माँग|रिश्वत|घूस|नया\s*काम|काम\s*चाहिए|बेरोज़गारी|भत्ता|खो\s*गया|गुम\s*हो|स्पेलिंग|नाम\s*गलत|documents?|document|papers?|carry|bring|take\s+with|passbook|aadhaar|aadhar|lost\s+job\s*card|new\s+job\s*card|job\s*card\s*(?:lost|missing|apply|name|carry|bring|needed)|contractor|supervisor|mate|worksite|compensation|how\s+many\s+days|what\s+should\s+i|what\s+do\s+i|how\s+do\s+i|how\s+long|how\s+much\s+time|help\s+me|solution|fix|why\s+is|why\s+was|what\s+can\s+i\s+do|benefits?|rules?|entitlement|bank\s+branch|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|visit(?:ing)?\s+(?:the\s+)?bank|block\s+office|panchayat|one\s+more\s+(?:problem|question|issue|thing)|another\s+(?:problem|question|issue)|fees?|bribe|free|timings?|hours?|new\s+work|apply\s+for\s+work|unemployment\s+allowance|lost|missing\s+card|change\s+account|spelling|mismatch/i;
+
+const EXPLICIT_COMPLAINT_ACTION_REGEX =
+  /शिकायत\s*(दर्ज|लिख|कर)|तक्रार\s*नोंद|file\s+(?:a\s+)?complaint|register\s+(?:a\s+)?complaint|lodge\s+(?:a\s+)?complaint|log\s+(?:a\s+)?case/i;
+
+/**
+ * Unified multi-question conversational router:
+ * Routes ANY 2nd/3rd/4th follow-up question or open-ended rural problem straight to Didi's AI brain
+ * without trapping verified callers inside the single-question state machine.
+ */
+export function shouldRouteToConversationalAI(
+  transcript: string,
+  state: Pick<CallMachineState, 'phase' | 'identityVerified' | 'noisyLine' | 'callMode'>,
+  localIntent: IntentType
+): boolean {
+  const cleaned = transcript.trim();
+  if (!cleaned || state.noisyLine) return false;
+
+  if (
+    localIntent === 'repeat' ||
+    localIntent === 'slower' ||
+    localIntent === 'switch_language' ||
+    localIntent === 'goodbye'
+  ) {
+    return false;
+  }
+
+  if (state.phase === 'ASK_JOB_CARD_DIGITS' || state.phase === 'CONFIRM_JOB_CARD_DIGITS') {
+    return false;
+  }
+
+  const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
+  const hasQuestionCue =
+    /[?？]/.test(cleaned) ||
+    /क्या|क्यों|कैसे|कहाँ|कहां|कौन|कितने|कितना|कब|\b(what|why|how|where|who|when|which|should|can|do\s+i|need\s+to)\b/i.test(
+      cleaned
+    );
+
+  if (OPEN_QUESTION_REGEX.test(cleaned)) {
+    if (state.phase === 'OFFER_COMPLAINT' && EXPLICIT_COMPLAINT_ACTION_REGEX.test(cleaned)) {
+      return false;
+    }
+    return true;
+  }
+
+  if (state.phase === 'FOLLOWUP_RESOLUTION') {
+    const isShortYesNo =
+      (localIntent === 'confirm_yes' || localIntent === 'confirm_no') &&
+      wordCount <= 6 &&
+      !hasQuestionCue;
+    return !isShortYesNo;
+  }
+
+  if (state.identityVerified) {
+    if (
+      (localIntent === 'confirm_yes' || localIntent === 'confirm_no') &&
+      wordCount <= 4 &&
+      !hasQuestionCue
+    ) {
+      return false;
+    }
+    if (
+      (state.phase === 'OFFER_COMPLAINT' && localIntent === 'complaint' && !hasQuestionCue) ||
+      EXPLICIT_COMPLAINT_ACTION_REGEX.test(cleaned)
+    ) {
+      return false;
+    }
+    if (localIntent === 'wage_status' && wordCount <= 5 && !hasQuestionCue) {
+      return false;
+    }
+    return true;
+  }
+
+  if (state.phase === 'VERIFY_IDENTITY') {
+    return false;
+  }
+
+  return localIntent === 'unknown' || (hasQuestionCue && wordCount >= 6 && localIntent !== 'wage_status');
+}
+
+/**
+ * Deterministic rural-worker FAQ fallback so even if cloud LLM times out or in Zero-Key Docker mode,
+ * Didi still answers bank documents, worksite details, compensation, fees, job card, and new work questions!
+ */
+export function answerWorkerQuestionLocally(
+  transcript: string,
+  lang: SupportedLanguage,
+  card: MockJobCard | null,
+  verified: boolean
+): string | null {
+  const text = transcript.trim();
+  if (!text) return null;
+  const isMr = lang === 'mr-IN';
+  const branch = card?.bankBranchName ?? (isMr ? 'तुमच्या ग्रामीण बँक शाखेत' : 'अपनी ग्रामीण बैंक शाखा');
+
+  if (
+    /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|पेपर|पासबुक|आधार|documents?|carry|bring|passbook|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank/i.test(
+      text
+    )
+  ) {
+    return isMr
+      ? `बँकेत जाताना तुमचे बँक पासबुक, नरेगा जॉब कार्ड आणि आधार कार्ड नक्की सोबत ठेवा. ${branch} येथील बीसी सखी किंवा बँक कर्मचाऱ्यांना नाव व खाते मिलान तपासायला सांगा — आणखी काही प्रश्न आहे का?`
+      : `बैंक जाते समय अपना बैंक पासबुक, मज़दूरी जॉब कार्ड और आधार कार्ड ज़रूर साथ ले जाइए। ${branch} में बीसी सखी या बैंक कर्मचारी से नाम और खाते का मिलान करवा लीजिए — क्या कोई और सवाल है?`;
+  }
+
+  if (/ठेकेदार|मेट|रोज़गार\s*सेवक|रोजगार\s*सेवक|किस\s*काम|कौन\s*सा\s*काम|contractor|supervisor|mate|worksite/i.test(text)) {
+    if (verified && card) {
+      return isMr
+        ? `तुमच्या कामाचे नाव ${card.workProjectName} असून कामाचे मेट ${card.worksiteSupervisor} आणि ग्राम रोजगार सेवक ${card.gramRozgarSevak} आहेत. मजुरी दर ₹${card.dailyWageRate} प्रतिदिन आहे — आणखी काही विचारायचे आहे का?`
+        : `आपके काम का नाम ${card.workProjectNameLocalized} है, इसके मेट ${card.worksiteSupervisor} और ग्राम रोज़गार सेवक ${card.gramRozgarSevak} जी हैं। आपकी दैनिक मज़दूरी ${card.dailyWageRate} रुपये है — क्या कोई और सवाल है?`;
+    }
+    return isMr
+      ? 'नरेगा कामावर खाजगी ठेकेदाराला परवानगी नसते; गावातील मेट आणि ग्राम रोजगार सेवक हजेरी व कामाची जबाबदारी पाहतात. आणखी काही विचारायचे आहे का?'
+      : 'इस योजना में निजी ठेकेदार की अनुमति नहीं होती; आपके गाँव के कार्यस्थल मेट और ग्राम रोज़गार सेवक हाज़िरी और काम देखते हैं। क्या कोई और सवाल है?';
+  }
+
+  if (/फीस|रिश्वत|घूस|खर्च|पैसे\s*माँग|fees?|bribe|free|charge/i.test(text)) {
+    return isMr
+      ? 'ही सेवा पूर्णपणे मोफत आहे — बँक सुधारणा, जॉब कार्ड किंवा तक्रारीसाठी कोणालाही एक रुपयाही देऊ नका. कोणी पैसे मागितल्यास सावित्री ताईंना लगेच सांगा; आणखी काही प्रश्न आहे का?'
+      : 'यह सेवा पूरी तरह मुफ़्त है — बैंक सुधार, जॉब कार्ड या शिकायत के लिए किसी को एक रुपया भी न दें। कोई पैसे माँगे तो तुरंत सावित्री दीदी या ब्लॉक ऑफिसर को बताइए; क्या कोई और सवाल है?';
+  }
+
+  if (/मुआवज़ा|मुआवजा|compensation|delay|15\s*day|पंद्रह\s*दिन/i.test(text)) {
+    return isMr
+      ? 'काम पूर्ण झाल्यापासून १५ दिवसांत मजुरी मिळणे हा तुमचा हक्क आहे; १६व्या दिवसापासून रोज ०.०५ टक्के उशीर भरपाई मिळते. आणखी काही प्रश्न आहे का?'
+      : 'काम पूरा होने के 15 दिन के अंदर मज़दूरी मिलना आपका अधिकार है; 16वें दिन से हर दिन 0.05 प्रतिशत देरी का मुआवज़ा मिलता है। क्या कोई और सवाल है?';
+  }
+
+  if (
+    /कितने\s*दिन|125|नया\s*काम|काम\s*चाहिए|बेरोज़गारी|भत्ता|how\s+many\s+days|new\s+work|apply\s+for\s+work|entitlement|unemployment/i.test(
+      text
+    )
+  ) {
+    if (verified && card) {
+      const left = Math.max(0, card.fyDaysEntitlement - card.fyDaysUsed);
+      return isMr
+        ? `या वर्षात तुम्ही ${card.fyDaysUsed} दिवस काम केले आहे आणि अजून ${left} दिवसांच्या कामाचा हक्क शिल्लक आहे. नवीन कामासाठी ग्राम पंचायतीत अर्ज करून तारीख असलेली पावती घ्या — आणखी काही प्रश्न आहे का?`
+        : `इस साल आपके ${card.fyDaysUsed} दिन पूरे हो चुके हैं और अभी ${left} दिन के काम का हक़ बाकी है। नया काम माँगने के लिए ग्राम पंचायत या रोज़गार सेवक को अर्ज़ी देकर तारीख वाली रसीद ज़रूर लें — क्या कोई और सवाल है?`;
+    }
+    return isMr
+      ? 'प्रत्येक कुटुंबाला वर्षातून १२५ दिवसांच्या कामाचा हक्क आहे; ग्राम पंचायतीत कामाची मागणी केल्यावर १५ दिवसांत काम न मिळाल्यास बेरोजगारी भत्ता मिळतो. आणखी काही प्रश्न आहे का?'
+      : 'हर परिवार को साल में 125 दिन के काम का अधिकार है; ग्राम पंचायत में काम माँगने के 15 दिन में काम न मिले तो बेरोज़गारी भत्ता मिलता है। क्या कोई और सवाल है?';
+  }
+
+  if (/खो\s*गया|गुम|lost|job\s*card|जॉब\s*कार्ड/i.test(text)) {
+    return isMr
+      ? 'जॉब कार्ड हरवले असल्यास आधार कार्ड आणि फोटो घेऊन ग्राम रोजगार सेवकांकडे मोफत नवीन किंवा डुप्लिकेट कार्डासाठी अर्ज करा, १५ दिवसांत कार्ड मिळते. आणखी काही प्रश्न आहे का?'
+      : 'अगर जॉब कार्ड खो गया है तो आधार कार्ड और फोटो लेकर ग्राम रोज़गार सेवक के पास मुफ़्त नया या डुप्लीकेट कार्ड बनवा सकते हैं, जो 15 दिन में मिल जाता है। क्या कोई और सवाल है?';
+  }
+
+  if (/खाता\s*बदल|account\s*change|timings?|कितने\s*बजे|hours?|how\s+long|कितने\s*दिन\s*में/i.test(text)) {
+    return isMr
+      ? 'बँक आणि बीसी सखी केंद्र सकाळी १० ते दुपारी ४ पर्यंत सुरू असते; दुरुस्ती झाल्यानंतर ४८ ते ७२ तासांत पैसे थेट खात्यात जमा होतात. आणखी काही प्रश्न आहे का?'
+      : 'बैंक और बीसी सखी केंद्र सुबह 10 से शाम 4 बजे तक खुलते हैं; सुधार दर्ज होने के 48 से 72 घंटे में पैसा सीधे खाते में आ जाता है। क्या कोई और सवाल है?';
+  }
+
+  return null;
 }
 
 /**

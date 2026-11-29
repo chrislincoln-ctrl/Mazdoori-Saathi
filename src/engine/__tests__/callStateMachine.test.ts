@@ -17,9 +17,11 @@ import {
 } from '../callStateMachine';
 import {
   analyzeUtterance,
+  answerWorkerQuestionLocally,
   detectWakeActionLocal,
   extractDigitsFromSpeech,
   isVolunteerFollowupTrigger,
+  shouldRouteToConversationalAI,
 } from '../nlu';
 
 describe('Mazdoori Saathi — Multilingual NLU & Number Parser', () => {
@@ -270,5 +272,76 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
     expect(resolved.effect.resolveCaseId).toBe(targetCase.caseId);
     expect(resolved.state.statusCard?.tone).toBe('green');
     expect(resolved.state.statusCard?.title).toContain('Problem Resolved');
+  });
+
+  it('routes multi-question follow-ups in a single call to conversational AI and never re-speaks initial greeting', () => {
+    const seed = getInitialSeedCases();
+    const sunita = MOCK_JOB_CARDS[0];
+
+    const verifiedOffer = {
+      phase: 'OFFER_COMPLAINT' as const,
+      identityVerified: true,
+      noisyLine: false,
+      callMode: 'helpline' as const,
+    };
+    const verifiedAnythingElse = {
+      phase: 'ASK_ANYTHING_ELSE' as const,
+      identityVerified: true,
+      noisyLine: false,
+      callMode: 'helpline' as const,
+    };
+    const unverifiedAwait = {
+      phase: 'AWAIT_INTENT' as const,
+      identityVerified: false,
+      noisyLine: false,
+      callMode: 'helpline' as const,
+    };
+
+    // Exact user-reported failure case (both English & Sarvam Devanagari codemix!) + 3rd/4th questions
+    const exactEng =
+      'There is one more problem and the problem is I am traveling to the bank tomorrow. What documents do I need to carry?';
+    const exactCodemix = 'एक और प्रॉब्लम है, कल बैंक जा रहा हूँ, कौन से डॉक्यूमेंट ले जाने हैं?';
+    const thirdQ = 'मेरे काम के मेट कौन हैं और इस साल कितने दिन का काम बचा है?';
+    const fourthQ = 'मेरा जॉब कार्ड खो गया है, नया कैसे बनेगा?';
+
+    for (const q of [exactEng, exactCodemix, thirdQ, fourthQ]) {
+      const nlu = analyzeUtterance(q, { currentLanguage: 'hi-IN', noisyLine: false });
+      expect(shouldRouteToConversationalAI(q, verifiedOffer, nlu.intent)).toBe(true);
+      expect(shouldRouteToConversationalAI(q, verifiedAnythingElse, nlu.intent)).toBe(true);
+    }
+
+    // First-time unverified wage check must stay in deterministic verification/lookup flow
+    for (const wageQ of ['Where is my payment check?', 'मेरा पैसा नहीं आया', 'payment pending hai kya']) {
+      const nlu = analyzeUtterance(wageQ, { currentLanguage: 'hi-IN', noisyLine: false });
+      expect(shouldRouteToConversationalAI(wageQ, unverifiedAwait, nlu.intent)).toBe(false);
+    }
+
+    // Core short control commands must still stay deterministic
+    expect(shouldRouteToConversationalAI('हाँ', verifiedOffer, 'confirm_yes')).toBe(false);
+    expect(shouldRouteToConversationalAI('नहीं', verifiedAnythingElse, 'confirm_no')).toBe(false);
+    expect(shouldRouteToConversationalAI('फिर से', verifiedAnythingElse, 'repeat')).toBe(false);
+
+    // Local deterministic FAQ fallback also answers bank docs, mate, lost job card & remaining days
+    const docAnswer = answerWorkerQuestionLocally(exactEng, 'hi-IN', sunita, true);
+    expect(docAnswer).toContain('पासबुक');
+    expect(docAnswer).toContain('जॉब कार्ड');
+    expect(docAnswer).toContain('आधार');
+
+    const mateAnswer = answerWorkerQuestionLocally(thirdQ, 'hi-IN', sunita, true);
+    expect(mateAnswer).toContain(sunita.worksiteSupervisor);
+
+    const cardAnswer = answerWorkerQuestionLocally(fourthQ, 'hi-IN', sunita, true);
+    expect(cardAnswer).toContain('मुफ़्त');
+
+    // ASK_ANYTHING_ELSE must NEVER re-speak "नमस्ते, मज़दूरी साथी से बोल रही हूँ"
+    let s = answerIncomingCall(createInitialCallState(sunita.phoneNumber, false)).state;
+    s = handleWorkerSpeech(s, 'मेरा पैसा नहीं आया', seed).state;
+    s = handleWorkerSpeech(s, 'हाँ', seed).state;
+    s = handleWorkerSpeech(s, 'हाँ', seed).state; // OFFER_COMPLAINT
+    s = handleWorkerSpeech(s, 'नहीं', seed).state; // ASK_ANYTHING_ELSE
+    const yesAnother = handleWorkerSpeech(s, 'हाँ', seed);
+    expect(yesAnother.state.phase).toBe('ASK_ANYTHING_ELSE');
+    expect(yesAnother.effect.speakText).not.toContain('मज़दूरी साथी');
+    expect(yesAnother.effect.speakText).toContain('बताइए');
   });
 });
