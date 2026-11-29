@@ -167,12 +167,6 @@ export default function App() {
     void voiceAdapter.checkServerStatus().then((status) => {
       setServerStatus(status);
       setVoiceMode(voiceAdapter.getActiveMode());
-      if (status.sarvamConfigured || status.geminiConfigured) {
-        // Pre-warm instant holding acknowledgements on page load so they play in <10ms on first turn
-        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', 1.06);
-        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['en-IN'], 'en-IN', 1.06);
-        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', 1.06);
-      }
     });
     return () => {
       voiceAdapter.stopSpeaking();
@@ -789,20 +783,9 @@ export default function App() {
       setCallState(fresh);
       callStateRef.current = fresh;
 
-      // Pre-warm Didi's Hindi greeting + holding ack + identity prompt while phone rings so replies play in < 10ms!
+      // Pre-warm ONLY Didi's initial Hindi greeting while phone rings so answering starts in < 10ms without burning free-tier quota
       const hiPack = getLanguagePack('hi-IN');
       voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', fresh.speechRate);
-      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', fresh.speechRate);
-      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', fresh.speechRate);
-      if (fresh.matchedCard) {
-        const nameHi = fresh.matchedCard.workerNameLocalized['hi-IN'];
-        const villHi = fresh.matchedCard.villageLocalized['hi-IN'];
-        voiceAdapter.prewarmTts(
-          hiPack.speech.confirmIdentity(nameHi, villHi),
-          'hi-IN',
-          fresh.speechRate
-        );
-      }
 
       if (handsFreeRef.current) {
         setHandsFreeStatus('Voice launch matched — dialing free missed call...');
@@ -1277,20 +1260,9 @@ export default function App() {
       setCallState(fresh);
       callStateRef.current = fresh;
 
-      // Pre-warm Didi's Hindi greeting + holding ack + identity prompt while phone rings so replies play in < 10ms!
+      // Pre-warm ONLY Didi's initial Hindi greeting while phone rings so answering starts in < 10ms without burning free-tier quota
       const hiPack = getLanguagePack('hi-IN');
       voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', fresh.speechRate);
-      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', fresh.speechRate);
-      voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', fresh.speechRate);
-      if (fresh.matchedCard) {
-        const nameHi = fresh.matchedCard.workerNameLocalized['hi-IN'];
-        const villHi = fresh.matchedCard.villageLocalized['hi-IN'];
-        voiceAdapter.prewarmTts(
-          hiPack.speech.confirmIdentity(nameHi, villHi),
-          'hi-IN',
-          fresh.speechRate
-        );
-      }
     },
     [clearAllCallTimers]
   );
@@ -1412,19 +1384,8 @@ export default function App() {
     const sunitaPhone = sunitaCard.phoneNumber;
     const hiPack = getLanguagePack('hi-IN');
 
-    // Pre-warm Hindi TTS clips during Act 1 missed-call ring so playback starts in < 10ms
+    // Pre-warm ONLY the initial greeting so Free Tier TTS quota is conserved for actual turns
     voiceAdapter.prewarmTts(hiPack.speech.greeting, 'hi-IN', 1.06);
-    voiceAdapter.prewarmTts(hiPack.speech.confirmIntentPhrase('पैसा नहीं आया'), 'hi-IN', 1.06);
-    voiceAdapter.prewarmTts(
-      hiPack.speech.confirmIdentity(
-        sunitaCard.workerNameLocalized['hi-IN'],
-        sunitaCard.villageLocalized['hi-IN']
-      ),
-      'hi-IN',
-      1.06
-    );
-    voiceAdapter.prewarmTts(hiPack.speech.statusRejected, 'hi-IN', 1.06);
-    voiceAdapter.prewarmTts(hiPack.speech.lowConfidenceReprompt, 'hi-IN', 1.06);
 
     const abortPromise = new Promise<void>((resolve) => {
       if (token.aborted) {

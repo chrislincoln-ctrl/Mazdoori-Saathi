@@ -12,5 +12,5 @@ services:
       - SARVAM_LLM_MODEL=${SARVAM_LLM_MODEL:-sarvam-105b-conversations}
       - GEMINI_API_KEY=${GEMINI_API_KEY:-}
       - GEMINI_LLM_MODEL=${GEMINI_LLM_MODEL:-gemini-3.5-flash-lite}
-      - GEMINI_TTS_MODEL=${GEMINI_TTS_MODEL:-gemini-3.8-flash-tts}
+      - GEMINI_TTS_MODEL=${GEMINI_TTS_MODEL:-gemini-3.8-flash-lite-tts}
     restart: unless-stopped

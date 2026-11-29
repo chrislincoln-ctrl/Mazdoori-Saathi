@@ -6,7 +6,24 @@ export const DEFAULT_TTS_MODEL = process.env.SARVAM_TTS_MODEL || 'bulbul:v3';
 export const DEFAULT_TTS_SPEAKER = process.env.SARVAM_TTS_SPEAKER || 'ritu';
 export const DEFAULT_LLM_MODEL = process.env.SARVAM_LLM_MODEL || 'sarvam-105b-conversations';
 export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-3.5-flash-lite';
-export const DEFAULT_GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+export const DEFAULT_GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-lite-tts';
+
+const GEMINI_TTS_COOLDOWN_MS = 15 * 60 * 1000;
+const geminiTtsCooldowns = new Map<string, number>();
+
+function isGeminiTtsOnCooldown(model: string): boolean {
+  const until = geminiTtsCooldowns.get(model);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    geminiTtsCooldowns.delete(model);
+    return false;
+  }
+  return true;
+}
+
+function markGeminiTtsCooldown(model: string): void {
+  geminiTtsCooldowns.set(model, Date.now() + GEMINI_TTS_COOLDOWN_MS);
+}
 
 const SARVAM_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
 const sarvamExhaustedKeys = new Map<string, number>();
@@ -319,12 +336,12 @@ export async function runUnderstandRequest(params: {
     };
   };
 
-  // 1. Prefer Gemini 3.5 Flash-Lite / 3.6 Flash for ultra-fast JSON intent routing when GEMINI_API_KEY is configured
+  // 1. Prefer Gemini 3.5 Flash-Lite / 3.6 Flash for fast JSON intent routing when GEMINI_API_KEY is configured
   if (hasGemini) {
     const gem = await callGeminiText(UNDERSTAND_SYSTEM_PROMPT, understandUserPrompt, {
       preferFast: true,
       models: ['gemini-3.5-flash-lite', DEFAULT_GEMINI_MODEL, 'gemini-3.6-flash'],
-      timeoutMs: 4000,
+      timeoutMs: 6500,
     });
     if (gem?.text) {
       const parsed = parseStructuredJson(gem.text);
@@ -334,7 +351,7 @@ export async function runUnderstandRequest(params: {
     }
   }
 
-  if (!params.apiKey) {
+  if (!params.apiKey || isSarvamQuotaExhausted(params.apiKey)) {
     return { status: 200, body: { ok: false, fallback: true, reason: 'key_not_set' } };
   }
 
@@ -515,12 +532,12 @@ export async function runConverseRequest(params: {
       .replace(/\b\d{9,16}\b/g, '')
       .trim();
 
-  // 1. Prefer Gemini 3.5 Flash-Lite (~650ms live voice latency) with automatic 3.6 Flash / 4 Hydrogen fallback
+  // 1. Prefer Gemini 3.5 Flash-Lite with automatic 3.6 Flash / 4 Hydrogen fallback
   if (hasGemini) {
     const gem = await callGeminiText(HUMAN_DIDI_SYSTEM_PROMPT, userPrompt, {
       preferFast: true,
       models: [DEFAULT_GEMINI_MODEL, 'gemini-3.5-flash-lite', 'gemini-3.6-flash', 'gemini-4-hydrogen'],
-      timeoutMs: 4500,
+      timeoutMs: 9500,
     });
     if (gem?.text) {
       const cleaned = sanitizeReply(gem.text);
@@ -539,7 +556,7 @@ export async function runConverseRequest(params: {
     }
   }
 
-  if (!params.apiKey) {
+  if (!params.apiKey || isSarvamQuotaExhausted(params.apiKey)) {
     return { status: 200, body: { ok: false, fallback: true, reason: 'key_not_set' } };
   }
 
@@ -623,7 +640,7 @@ async function callGeminiAudioStt(
 
   for (const model of modelsToTry) {
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8500);
+    const timeout = setTimeout(() => controller.abort(), 11000);
     try {
       const res = await fetch(GEMINI_BETA_INTERACTIONS_URL, {
         method: 'POST',
@@ -718,66 +735,81 @@ async function callGeminiTts(
   const apiKey = resolveGeminiKey();
   if (!apiKey) return null;
 
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 11000);
   const styleHint =
     pace < 0.85
       ? 'slow, extra clear, calm warm Indian female helper voice speaking clearly'
       : 'natural, crisp, friendly Indian female helper voice speaking at a steady medium conversational pace';
 
-  try {
-    const res = await fetch(GEMINI_BETA_INTERACTIONS_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-goog-api-key': apiKey,
-      },
-      body: JSON.stringify({
-        model: DEFAULT_GEMINI_TTS_MODEL,
-        input: [
-          {
-            type: 'user_input',
-            content: [
-              {
-                type: 'text',
-                text: `[${normalizeDetectedLang(languageCode)}] ${text.slice(0, 2400)}`.replace(
-                  /^\[[^\]]+\]\s*/,
-                  ''
-                ),
-                annotations: [{ type: 'speech_metadata', style: styleHint }],
-              },
-            ],
-          },
-        ],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [{ voice: 'Kore' }],
-        },
-      }),
-      signal: controller.signal,
-    });
-    clearTimeout(timeout);
-    if (!res.ok) return null;
+  const ttsModelsToTry = [
+    DEFAULT_GEMINI_TTS_MODEL,
+    'gemini-3.8-flash-lite-tts',
+    'gemini-3.1-flash-tts-preview',
+    'gemini-3.8-flash-tts',
+  ].filter((m, i, arr) => Boolean(m) && arr.indexOf(m) === i && !isGeminiTtsOnCooldown(m));
 
-    const data = (await res.json()) as {
-      steps?: Array<{
-        type?: string;
-        content?: Array<{ type?: string; data?: string; mime_type?: string }>;
-      }>;
-    };
-    const audioItem = (data.steps ?? [])
-      .flatMap((s) => s.content ?? [])
-      .find((c) => c.type === 'audio' && typeof c.data === 'string' && c.data.length > 0);
-    if (!audioItem?.data) return null;
-    return {
-      audioBase64: audioItem.data,
-      mimeType: audioItem.mime_type || 'audio/wav',
-      model: DEFAULT_GEMINI_TTS_MODEL,
-    };
-  } catch {
-    clearTimeout(timeout);
-    return null;
+  for (const model of ttsModelsToTry) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 13500);
+    try {
+      const res = await fetch(GEMINI_BETA_INTERACTIONS_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          model,
+          input: [
+            {
+              type: 'user_input',
+              content: [
+                {
+                  type: 'text',
+                  text: `[${normalizeDetectedLang(languageCode)}] ${text.slice(0, 2400)}`.replace(
+                    /^\[[^\]]+\]\s*/,
+                    ''
+                  ),
+                  annotations: [{ type: 'speech_metadata', style: styleHint }],
+                },
+              ],
+            },
+          ],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [{ voice: 'Kore' }],
+          },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) {
+        if (res.status === 429) {
+          markGeminiTtsCooldown(model);
+        }
+        continue;
+      }
+
+      const data = (await res.json()) as {
+        steps?: Array<{
+          type?: string;
+          content?: Array<{ type?: string; data?: string; mime_type?: string }>;
+        }>;
+      };
+      const audioItem = (data.steps ?? [])
+        .flatMap((s) => s.content ?? [])
+        .find((c) => c.type === 'audio' && typeof c.data === 'string' && c.data.length > 0);
+      if (!audioItem?.data) continue;
+      return {
+        audioBase64: audioItem.data,
+        mimeType: audioItem.mime_type || 'audio/wav',
+        model,
+      };
+    } catch {
+      clearTimeout(timeout);
+      continue;
+    }
   }
+  return null;
 }
 
 export async function runSttRequest(params: {

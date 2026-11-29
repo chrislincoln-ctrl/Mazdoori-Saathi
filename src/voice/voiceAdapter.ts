@@ -308,7 +308,7 @@ class VoiceAdapterController {
     if (this.getActiveMode() !== 'sarvam' && !this.serverGeminiConfigured) return null;
     try {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 8500);
+      const timeout = window.setTimeout(() => controller.abort(), 13500);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.sessionSarvamKey) {
         headers['x-sarvam-key'] = this.sessionSarvamKey;
@@ -350,7 +350,7 @@ class VoiceAdapterController {
     }
     try {
       const controller = new AbortController();
-      const timeout = window.setTimeout(() => controller.abort(), 4500);
+      const timeout = window.setTimeout(() => controller.abort(), 8000);
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (this.sessionSarvamKey) {
         headers['x-sarvam-key'] = this.sessionSarvamKey;
@@ -506,8 +506,8 @@ class VoiceAdapterController {
         callbacks?.onMeta?.({ provider: localHit.provider, cached: true, latencyMs: 3 });
       } else {
         const controller = new AbortController();
-        // Allow up to 13s for Sarvam or Gemini 3.8 neural audio synthesis so playback never aborts mid-fetch
-        const timeout = window.setTimeout(() => controller.abort(), 13000);
+        // Allow up to 16s for Sarvam or Gemini neural audio synthesis over slower ISPs
+        const timeout = window.setTimeout(() => controller.abort(), 16000);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (this.sessionSarvamKey) {
           headers['x-sarvam-key'] = this.sessionSarvamKey;
@@ -661,30 +661,26 @@ class VoiceAdapterController {
   private splitIntoSpeechChunks(text: string): string[] {
     const cleaned = text.replace(/\s+/g, ' ').trim();
     if (!cleaned) return [];
+    // Play normal replies (<= 240 chars) as ONE continuous utterance so there are zero inter-sentence pauses!
+    if (cleaned.length <= 240) {
+      return [cleaned];
+    }
+
     const rawSentences = cleaned.match(/[^।?!.]+[।?!.]*/g) ?? [cleaned];
     const chunks: string[] = [];
+    let current = '';
 
     for (const rawSentence of rawSentences) {
       const sentence = rawSentence.trim();
       if (!sentence) continue;
-      if (sentence.length <= 125) {
-        chunks.push(sentence);
-        continue;
+      if (current && current.length + sentence.length + 1 > 220) {
+        chunks.push(current);
+        current = sentence;
+      } else {
+        current = current ? `${current} ${sentence}` : sentence;
       }
-      const parts = sentence.split(/([—–;,])/);
-      let current = '';
-      for (let i = 0; i < parts.length; i += 2) {
-        const piece = `${parts[i]}${parts[i + 1] ?? ''}`.trim();
-        if (!piece) continue;
-        if (current && current.length + piece.length + 1 > 125) {
-          chunks.push(current);
-          current = piece;
-        } else {
-          current = current ? `${current} ${piece}` : piece;
-        }
-      }
-      if (current) chunks.push(current);
     }
+    if (current) chunks.push(current);
 
     return chunks.length > 0 ? chunks : [cleaned];
   }
@@ -782,9 +778,12 @@ class VoiceAdapterController {
     callbacks?.onMeta?.({ provider: 'browser', cached: false, latencyMs: 12 });
     callbacks?.onStart?.();
 
-    for (const chunk of chunks) {
+    for (let i = 0; i < chunks.length; i++) {
       if (genId !== this.speechGenerationId) return;
-      await this.speakSingleBrowserChunk(synth, chunk, language, matchedVoice, rate, genId);
+      await this.speakSingleBrowserChunk(synth, chunks[i], language, matchedVoice, rate, genId);
+      if (i < chunks.length - 1 && genId === this.speechGenerationId) {
+        await new Promise<void>((r) => window.setTimeout(r, 60));
+      }
     }
 
     if (genId === this.speechGenerationId) {
