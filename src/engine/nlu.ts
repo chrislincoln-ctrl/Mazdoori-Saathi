@@ -144,7 +144,14 @@ const HINGLISH_OR_REGIONAL_LATIN_REGEX =
   /\b(mera|mere|meri|paisa|paise|nahi|nahin|aaya|aayi|aaye|kya|hai|hain|kab|milega|milegi|bhai|didi|haan|han|theek|thik|kar|karo|batao|bataiye|bata\s+do|kar\s+do|de\s+do|jaana|jana|chahiye|kaam|mazdoori|majduri|majuri|bhugtan|hamar|aail|mein|ka|ki|ke|ko|hoon|hun|shuru|lagao|baje|din|kal|aaj|saathi|sathi|kaha|kahan|kaise|kyun|kyon|bol|bolo|suno|dheere|phir|dobara|shikayat|darj|aami|amar|taka|bangla|majhe|pagaar)\b/i;
 
 const ENGLISH_CUE_WORDS_REGEX =
-  /\b(what|where|when|how|why|which|who|after|before|current|contract|vacancy|vacancies|open|work|wage|wages|payment|documents?|carry|bring|travel(?:ing|ling)?|going|tomorrow|please|thank|thanks|check|problem|issue|help|need|can|will|would|should|could|is|are|there|any|this|that|my|the|for|to|do|it|i|have|get|from|bank|card|passbook|ready|days?|fees?|free|speak|english|completed|available|next|project|job|hello|yes|okay|ok|sure|go|ahead|proceed|fix|solve|no|slow|repeat)\b/gi;
+  /\b(what|where|when|how|why|which|who|after|before|current|contract|vacancy|vacancies|open|work|wage|wages|payment|money|paid|rejected|missing|late|pending|account|branch|documents?|carry|bring|travel(?:ing|ling)?|going|tomorrow|please|thank|thanks|check|problem|issue|help|need|can|will|would|should|could|is|are|was|were|has|had|did|been|am|not|dont|don't|didnt|didn't|havent|haven't|received|receive|arrive|arrived|still|status|complaint|register|file|lodge|want|know|about|tell|me|you|your|done|resolve|call|back|just|there|any|this|that|my|the|for|to|do|it|i|have|get|from|bank|card|passbook|ready|days?|fees?|free|speak|english|completed|available|next|project|job|hello|yes|okay|ok|sure|go|ahead|proceed|fix|solve|no|slow|repeat)\b/gi;
+
+// When Chrome's Web Speech API runs in hi-IN mode, spoken English is often transcribed in Devanagari!
+const DEVANAGARI_ENGLISH_CUE_REGEX =
+  /(?:^|\s)(व्हाट|वॉट|वेयर|व्हेन|व्हाई|हाउ|डॉक्यूमेंट|डॉक्यूमेंट्स|पेमेंट|मनी|सैलरी|वेज|वेजेज|अकाउंट|कैरी|ब्रिंग|टुमॉरो|नीड|माई|माय|इज़|आर|देयर|कैन|आई|विल|शुड|यस|येस|ओके|प्लीज|प्लीज़|थैंक|थैंक्स|जॉब|वर्क|वेकेंसी|वेकेंसीज|कॉन्ट्रैक्ट|प्रॉब्लम|क्वेश्चन|हेल्प|कम्प्लीट|कंप्लीट|अवेलेबल|ब्रांच|स्टेटस|कंप्लेंट|कम्प्लेंट|चेंज|लॉस्ट|मिसिंग|चेक|डू|गेट|फ्रॉम|विद|फॉर|ऑफिस|रिजॉल्व|सॉल्व|फिक्स|रिटर्न|पेंडिंग|रिजेक्टेड|पेड|लेट|नॉट|रिसीव्ड|टेल|मी|अबाउट|अप्लाई|कंपनसेशन|डिले|बैंक)(?:\s|$|[.,?!।])/g;
+
+const PURE_HINDI_GRAMMAR_REGEX =
+  /(?:^|\s)(मेरा|मेरी|मेरे|पैसा|पैसे|नहीं|आया|आई|कब|कैसे|कहाँ|कहां|क्या|बताइए|बताओ|दीदी|शिकायत|खाता|खाते|गाँव|गांव|बोल|बोलिए|सुन|सुनिए|ठीक|अच्छा|मज़दूरी|मजदूरी|हाज़िरी|हाजिरी|देरी|मुआवज़ा|मुआवजा|लेकर|जाना|जाऊँ|चाहिए|मिलेगा|मिलेगी|करना|करनी|करूँ|करूं|हूँ|हूं|है|हैं|था|थी|को|की|के|से|में|पर|और|तो|भी|जी|हाँ|हां)(?:\s|$|[.,?!।])/g;
 
 export function detectLanguageFromText(
   text: string,
@@ -198,7 +205,17 @@ export function detectLanguageFromText(
       : { detected: 'mr-IN' };
   }
 
-  // 4. Devanagari Hindi (when not Marathi; keep mr-IN sticky for shared Devanagari words like "हो" / "नाही")
+  // 4. Devanagari text: detect Devanagari-transliterated English from Web Speech hi-IN STT first, else Hindi
+  if (/[\u0900-\u097F]/.test(trimmed)) {
+    const devEngHits = trimmed.match(DEVANAGARI_ENGLISH_CUE_REGEX) ?? [];
+    const pureHindiHits = trimmed.match(PURE_HINDI_GRAMMAR_REGEX) ?? [];
+    if (
+      (devEngHits.length >= 2 && pureHindiHits.length === 0) ||
+      (devEngHits.length >= 3 && devEngHits.length > pureHindiHits.length)
+    ) {
+      return { detected: 'en-IN' };
+    }
+  }
   if (currentLang !== 'mr-IN' && /[\u0900-\u097F]/.test(trimmed)) {
     return { detected: 'hi-IN' };
   }
@@ -245,6 +262,7 @@ const INTENT_RULES: IntentRule[] = [
     intent: 'slower',
     patterns: [
       /धीरे/,
+      /स्लो/,
       /dheere/i,
       /dhire/i,
       /slow/i,
@@ -261,6 +279,7 @@ const INTENT_RULES: IntentRule[] = [
     patterns: [
       /फिर\s*से/,
       /दोबारा/,
+      /रिपीट/,
       /phir\s*se/i,
       /fir\s*se/i,
       /dobara/i,
@@ -297,6 +316,7 @@ const INTENT_RULES: IntentRule[] = [
     patterns: [
       /शिकायत/,
       /दर्ज/,
+      /कंप्लेंट|कम्प्लेंट/,
       /shikayat/i,
       /complaint/i,
       /case/i,
@@ -375,6 +395,7 @@ const INTENT_RULES: IntentRule[] = [
       /\bsolve\b/i,
       /\bfix\s*it\b/i,
       /\bconfirm\b/i,
+      /(?:^|\s)(यस|येस|ओके|फिक्स|सॉल्व|कन्फर्म)(?:\s|$|[.,?!।])/,
     ],
     baseConfidence: 0.95,
   },
@@ -383,6 +404,7 @@ const INTENT_RULES: IntentRule[] = [
     patterns: [
       /(?:^|\s)नहीं(?:\s|$|[.,?!।])/,
       /(?:^|\s)ना(?:\s|$|[.,?!।])/,
+      /(?:^|\s)(नो|नॉप)(?:\s|$|[.,?!।])/,
       /\bnahi\b/i,
       /\bnahin\b/i,
       /\bno\b/i,
@@ -410,6 +432,7 @@ const INTENT_RULES: IntentRule[] = [
       /बैंक/,
       /हाज़िरी/,
       /काम\s*का/,
+      /पेमेंट|वेज|वेजेज|मनी|सैलरी|स्टेटस|पेंडिंग|रिजेक्टेड/,
       /paisa/i,
       /paise/i,
       /mazdoori/i,
@@ -563,7 +586,7 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
 }
 
 const OPEN_QUESTION_REGEX =
-  /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|डॉक्यूमेंट्स|पेपर|पासबुक|आधार|जॉब\s*कार्ड\s*(खो|गुम|नया|कैसे|बदल|नाम|बनवा|ले|साथ)|ठेकेदार|मेट|रोज़गार\s*सेवक|रोजगार\s*सेवक|मुआवज़ा|मुआवजा|कितने\s*दिन|कितना\s*दिन|कितने\s*बजे|कब\s*तक|कैसे\s*मिलेगा|क्या\s*ले\s*जाना|क्या\s*लेकर|क्या\s*ले\s*जाऊ|किस\s*काम|कौन\s*सा\s*काम|क्या\s*करूँ|क्या\s*करूं|कैसे\s*ठीक|समाधान|उपाय|एक\s*और\s*(समस्या|सवाल|प्रॉब्लम|दिक्कत|बात)|दूसरा\s*सवाल|दूसरी\s*समस्या|बैंक\s*(जा|जाना|जाने|वाले|ब्रांच|शाखा|खाता\s*बदल)|ऑफिस|ब्लॉक|प्रधान|सरपंच|शिकायत\s*कैसे|फायदे|लाभ|नियम|अधिकार|फीस|पैसे\s*माँग|रिश्वत|घूस|नया\s*काम|नया\s*प्रोजेक्ट|आगे\s*काम|अगला\s*काम|काम\s*कहाँ\s*मिलेगा|खाली\s*काम|भर्ती|काम\s*चाहिए|बेरोज़गारी|भत्ता|खो\s*गया|गुम\s*हो|स्पेलिंग|नाम\s*गलत|documents?|document|papers?|carry|bring|take\s+with|passbook|aadhaar|aadhar|lost\s+job\s*card|new\s+job\s*card|job\s*card\s*(?:lost|missing|apply|name|carry|bring|needed)|contractor|supervisor|mate|worksite|compensation|how\s+many\s+days|what\s+should\s+i|what\s+do\s+i|how\s+do\s+i|how\s+long|how\s+much\s+time|help\s+me|solution|fix|why\s+is|why\s+was|what\s+can\s+i\s+do|benefits?|rules?|entitlement|bank\s+branch|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|visit(?:ing)?\s+(?:the\s+)?bank|block\s+office|panchayat|one\s+more\s+(?:problem|question|issue|thing)|another\s+(?:problem|question|issue)|fees?|bribe|free|timings?|hours?|new\s+work|apply\s+for\s+work|unemployment\s+allowance|lost|missing\s+card|change\s+account|spelling|mismatch|vacanc(?:y|ies)|open\s+(?:work|job|position|slot)|next\s+(?:work|project|contract)|contract|after\s+this|completed|where\s+can\s+i\s+work|work\s+available|कागदपत्र|कोणती|न्यावी|लागतील|কাজ|ব্যাংক|কাগজ|কাগজপত্র|পাসবুক|আধার|ক্ষতিপূরণ/i;
+  /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|डॉक्यूमेंट्स|पेपर|पासबुक|आधार|कैरी|टुमॉरो|वेकेंसी|वेकेंसीज|कॉन्ट्रैक्ट|अवेलेबल|लॉस्ट|मिसिंग|कंपनसेशन|अप्लाई|क्वेश्चन|जॉब\s*कार्ड\s*(खो|गुम|नया|कैसे|बदल|नाम|बनवा|ले|साथ)|ठेकेदार|मेट|रोज़गार\s*सेवक|रोजगार\s*सेवक|मुआवज़ा|मुआवजा|कितने\s*दिन|कितना\s*दिन|कितने\s*बजे|कब\s*तक|कैसे\s*मिलेगा|क्या\s*ले\s*जाना|क्या\s*लेकर|क्या\s*ले\s*जाऊ|किस\s*काम|कौन\s*सा\s*काम|क्या\s*करूँ|क्या\s*करूं|कैसे\s*ठीक|समाधान|उपाय|एक\s*और\s*(समस्या|सवाल|प्रॉब्लम|दिक्कत|बात)|दूसरा\s*सवाल|दूसरी\s*समस्या|बैंक\s*(जा|जाना|जाने|वाले|ब्रांच|शाखा|खाता\s*बदल)|ऑफिस|ब्लॉक|प्रधान|सरपंच|शिकायत\s*कैसे|फायदे|लाभ|नियम|अधिकार|फीस|पैसे\s*माँग|रिश्वत|घूस|नया\s*काम|नया\s*प्रोजेक्ट|आगे\s*काम|अगला\s*काम|काम\s*कहाँ\s*मिलेगा|खाली\s*काम|भर्ती|काम\s*चाहिए|बेरोज़गारी|भत्ता|खो\s*गया|गुम\s*हो|स्पेलिंग|नाम\s*गलत|documents?|document|papers?|carry|bring|take\s+with|passbook|aadhaar|aadhar|lost\s+job\s*card|new\s+job\s*card|job\s*card\s*(?:lost|missing|apply|name|carry|bring|needed)|contractor|supervisor|mate|worksite|compensation|how\s+many\s+days|what\s+should\s+i|what\s+do\s+i|how\s+do\s+i|how\s+long|how\s+much\s+time|help\s+me|solution|fix|why\s+is|why\s+was|what\s+can\s+i\s+do|benefits?|rules?|entitlement|bank\s+branch|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|visit(?:ing)?\s+(?:the\s+)?bank|block\s+office|panchayat|one\s+more\s+(?:problem|question|issue|thing)|another\s+(?:problem|question|issue)|fees?|bribe|free|timings?|hours?|new\s+work|apply\s+for\s+work|unemployment\s+allowance|lost|missing\s+card|change\s+account|spelling|mismatch|vacanc(?:y|ies)|open\s+(?:work|job|position|slot)|next\s+(?:work|project|contract)|contract|after\s+this|completed|where\s+can\s+i\s+work|work\s+available|कागदपत्र|कोणती|न्यावी|लागतील|কাজ|ব্যাংক|কাগজ|কাগজপত্র|পাসবুক|আধার|ক্ষতিপূরণ/i;
 
 const EXPLICIT_COMPLAINT_ACTION_REGEX =
   /शिकायत\s*(दर्ज|लिख|कर)|तक्रार\s*नोंद|file\s+(?:a\s+)?complaint|register\s+(?:a\s+)?complaint|lodge\s+(?:a\s+)?complaint|log\s+(?:a\s+)?case/i;
@@ -677,7 +700,7 @@ export function answerWorkerQuestionLocally(
           : 'अपनी ग्रामीण बैंक शाखा');
 
   if (
-    /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|पेपर|पासबुक|आधार|कागदपत्र|न्यावी|documents?|carry|bring|passbook|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|কাগজ|পাসবুক|আধার/i.test(
+    /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|डॉक्यूमेंट्स|पेपर|पासबुक|आधार|कैरी|टुमॉरो|कागदपत्र|न्यावी|documents?|carry|bring|passbook|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|কাগজ|পাসবুক|আধার/i.test(
       text
     )
   ) {
@@ -712,7 +735,7 @@ export function answerWorkerQuestionLocally(
   }
 
   if (
-    /कितने\s*दिन|125|नया\s*काम|नया\s*प्रोजेक्ट|आगे\s*काम|अगला\s*काम|काम\s*कहाँ\s*मिलेगा|खाली\s*काम|भर्ती|काम\s*चाहिए|बेरोज़गारी|भत्ता|how\s+many\s+days|new\s+work|apply\s+for\s+work|entitlement|unemployment|vacanc(?:y|ies)|open\s+(?:work|job|position|slot)|next\s+(?:work|project|contract)|contract|after\s+this|completed|where\s+can\s+i\s+work|work\s+available/i.test(
+    /कितने\s*दिन|125|नया\s*काम|नया\s*प्रोजेक्ट|आगे\s*काम|अगला\s*काम|काम\s*कहाँ\s*मिलेगा|खाली\s*काम|भर्ती|काम\s*चाहिए|बेरोज़गारी|भत्ता|वेकेंसी|वेकेंसीज|कॉन्ट्रैक्ट|अवेलेबल|अप्लाई|how\s+many\s+days|new\s+work|apply\s+for\s+work|entitlement|unemployment|vacanc(?:y|ies)|open\s+(?:work|job|position|slot)|next\s+(?:work|project|contract)|contract|after\s+this|completed|where\s+can\s+i\s+work|work\s+available/i.test(
       text
     )
   ) {
@@ -739,7 +762,7 @@ export function answerWorkerQuestionLocally(
       : 'हर परिवार को साल में 125 दिन के काम का अधिकार है; ग्राम पंचायत में काम माँगने के 15 दिन में काम न मिले तो बेरोज़गारी भत्ता मिलता है। क्या कोई और सवाल है?';
   }
 
-  if (/फीस|रिश्वत|घूस|खर्च|पैसे\s*माँग|fees?|bribe|free|charge/i.test(text)) {
+  if (/फीस|फ़ीस|रिश्वत|घूस|खर्च|पैसे\s*माँग|ब्राइब|फ्री|fees?|bribe|free|charge/i.test(text)) {
     if (isEn) {
       return 'This service, job cards, bank KYC updates, and grievance filing are 100% free — never pay a rupee or bribe to anyone. Report any demand immediately to Savitri Didi; anything else?';
     }
@@ -748,7 +771,7 @@ export function answerWorkerQuestionLocally(
       : 'यह सेवा पूरी तरह मुफ़्त है — बैंक सुधार, जॉब कार्ड या शिकायत के लिए किसी को एक रुपया भी न दें। कोई पैसे माँगे तो तुरंत सावित्री दीदी या ब्लॉक ऑफिसर को बताइए; क्या कोई और सवाल है?';
   }
 
-  if (/मुआवज़ा|मुआवजा|compensation|delay|15\s*day|पंद्रह\s*दिन/i.test(text)) {
+  if (/मुआवज़ा|मुआवजा|कंपनसेशन|डिले|compensation|delay|15\s*day|पंद्रह\s*दिन/i.test(text)) {
     if (isEn) {
       return 'You have a legal right to receive wages within 15 days of work completion, plus 0.05% per day delay compensation starting Day 16. Do you have any other question?';
     }
@@ -757,7 +780,7 @@ export function answerWorkerQuestionLocally(
       : 'काम पूरा होने के 15 दिन के अंदर मज़दूरी मिलना आपका अधिकार है; 16वें दिन से हर दिन 0.05 प्रतिशत देरी का मुआवज़ा मिलता है। क्या कोई और सवाल है?';
   }
 
-  if (/खो\s*गया|गुम|lost|job\s*card|जॉब\s*कार्ड/i.test(text)) {
+  if (/खो\s*गया|गुम|लॉस्ट|lost|job\s*card|जॉब\s*कार्ड/i.test(text)) {
     if (isEn) {
       return 'If your job card is lost, submit Aadhaar and a photo to the Gram Rozgar Sevak or Gram Panchayat for a free duplicate card, issued within 15 days. Anything else?';
     }
@@ -766,7 +789,7 @@ export function answerWorkerQuestionLocally(
       : 'अगर जॉब कार्ड खो गया है तो आधार कार्ड और फोटो लेकर ग्राम रोज़गार सेवक के पास मुफ़्त नया या डुप्लीकेट कार्ड बनवा सकते हैं, जो 15 दिन में मिल जाता है। क्या कोई और सवाल है?';
   }
 
-  if (/खाता\s*बदल|account\s*change|timings?|कितने\s*बजे|hours?|how\s+long|कितने\s*दिन\s*में/i.test(text)) {
+  if (/खाता\s*बदल|अकाउंट\s*चेंज|टाइमिंग|टाइमिंग्स|account\s*change|timings?|कितने\s*बजे|hours?|how\s+long|कितने\s*दिन\s*में/i.test(text)) {
     if (isEn) {
       return 'Rural bank branches and BC Sakhi counters open 10 AM to 4 PM, and fixed payments credit within 48 to 72 hours after verification. Anything else I can help with?';
     }

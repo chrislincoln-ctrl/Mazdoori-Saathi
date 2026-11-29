@@ -280,7 +280,11 @@ function createVolunteerHandover(
 ): TransitionResult {
   const pack = getLanguagePack(state.language);
   const volunteer = state.matchedCard?.assignedVolunteerLocalized[state.language] ??
-    (state.language === 'mr-IN' ? 'सावित्री ताई' : 'सावित्री दीदी');
+    (state.language === 'en-IN'
+      ? 'Savitri Didi'
+      : state.language === 'mr-IN'
+        ? 'सावित्री ताई'
+        : 'सावित्री दीदी');
   const volunteerEn = state.matchedCard?.assignedVolunteer ?? 'Savitri Didi';
   const caseId = generateCaseId(existingCases);
   const spoken = pack.speech.volunteerHandover(volunteer, pack.callbackWindowText);
@@ -432,7 +436,11 @@ function createComplaintCase(
   const spokenId = spellDigitsInLanguage(caseId, pack);
   const volunteerLocal =
     card?.assignedVolunteerLocalized[state.language] ??
-    (state.language === 'mr-IN' ? 'सावित्री ताई' : 'सावित्री दीदी');
+    (state.language === 'en-IN'
+      ? 'Savitri Didi'
+      : state.language === 'mr-IN'
+        ? 'सावित्री ताई'
+        : 'सावित्री दीदी');
   const volunteerEn = card?.assignedVolunteer ?? 'Savitri Didi';
 
   const daysElapsed = card ? Math.abs(card.workCompletedOffsetDays) : 0;
@@ -511,15 +519,19 @@ export function createVolunteerFollowupState(
     status: card?.status ?? 'rejected',
     tone: 'amber',
     title:
-      targetCase.language === 'mr-IN'
-        ? `सावित्री ताई फॉलो-अप · केस #${targetCase.caseId}`
-        : `सावित्री दीदी फ़ॉलो-अप · केस #${targetCase.caseId}`,
+      targetCase.language === 'en-IN'
+        ? `Savitri Didi Follow-Up · Case #${targetCase.caseId}`
+        : targetCase.language === 'mr-IN'
+          ? `सावित्री ताई फॉलो-अप · केस #${targetCase.caseId}`
+          : `सावित्री दीदी फ़ॉलो-अप · केस #${targetCase.caseId}`,
     amountRupees: targetCase.amountRupees || card?.amountRupees || 0,
     primaryDateLabel: targetCase.issueLabel,
     nextStep:
-      targetCase.language === 'mr-IN'
-        ? 'ताई थेट कॉलवर समस्या सोडवत आहेत'
-        : 'दीदी इसी कॉल पर सुधार पक्का कर रही हैं',
+      targetCase.language === 'en-IN'
+        ? 'Savitri Didi is finalizing the fix live on this call'
+        : targetCase.language === 'mr-IN'
+          ? 'ताई थेट कॉलवर समस्या सोडवत आहेत'
+          : 'दीदी इसी कॉल पर सुधार पक्का कर रही हैं',
     dataFreshnessLabel: pack.ui.dataFreshness(card?.dataSyncedHoursAgo ?? 1),
     delayCompensationRupees: targetCase.estimatedCompensationRupees || undefined,
     daysOverdue: targetCase.daysLate > 15 ? targetCase.daysLate - 15 : undefined,
@@ -1155,12 +1167,20 @@ export function handleWorkerSpeech(
         // Confirm before acting!
         const summary =
           nlu.intent === 'complaint'
-            ? cleanState.language === 'mr-IN'
-              ? 'तक्रार नोंदवायची आहे'
-              : 'शिकायत दर्ज करनी है'
-            : cleanState.language === 'mr-IN'
-              ? 'पैसे आले नाहीत'
-              : 'पैसा नहीं आया';
+            ? cleanState.language === 'en-IN'
+              ? 'file a complaint'
+              : cleanState.language === 'bn-IN'
+                ? 'অভিযোগ নথিভুক্ত করতে চান'
+                : cleanState.language === 'mr-IN'
+                  ? 'तक्रार नोंदवायची आहे'
+                  : 'शिकायत दर्ज करनी है'
+            : cleanState.language === 'en-IN'
+              ? 'wage payment not received'
+              : cleanState.language === 'bn-IN'
+                ? 'মজুরির টাকা আসেনি'
+                : cleanState.language === 'mr-IN'
+                  ? 'पैसे आले नाहीत'
+                  : 'पैसा नहीं आया';
         const confirmPrompt = pack.speech.confirmIntentPhrase(summary);
         return {
           state: {
@@ -1490,9 +1510,11 @@ export function handleWorkerSpeech(
       }
       if (nlu.intent === 'confirm_no') {
         const reschedule =
-          cleanState.language === 'mr-IN'
-            ? 'काही हरकत नाही, कागदपत्रे तयार झाल्यावर पुन्हा कॉल करा किंवा मी उद्या सकाळी पंचायत कार्यालयात भेटेन. अजून काही विचारायचे आहे का?'
-            : 'कोई बात नहीं जी, जब पासबुक और जॉब कार्ड तैयार हो जाए तो बताइएगा — मैं कल सुबह पंचायत भवन में भी मिल जाऊँगी। क्या अभी कोई और सवाल है?';
+          cleanState.language === 'en-IN'
+            ? 'No problem at all — let me know once your passbook and job card are ready, or meet me at the Panchayat office tomorrow morning. Any other question?'
+            : cleanState.language === 'mr-IN'
+              ? 'काही हरकत नाही, कागदपत्रे तयार झाल्यावर पुन्हा कॉल करा किंवा मी उद्या सकाळी पंचायत कार्यालयात भेटेन. अजून काही विचारायचे आहे का?'
+              : 'कोई बात नहीं जी, जब पासबुक और जॉब कार्ड तैयार हो जाए तो बताइएगा — मैं कल सुबह पंचायत भवन में भी मिल जाऊँगी। क्या अभी कोई और सवाल है?';
         return {
           state: {
             ...cleanState,
@@ -1510,9 +1532,11 @@ export function handleWorkerSpeech(
       }
       // For any other unparsed utterance during follow-up, gently re-offer instant resolution
       const gentleNudge =
-        cleanState.language === 'mr-IN'
-          ? 'मी तुमची दुरुस्ती आत्ताच पक्की करू का? “हो” बोला किंवा 1 दाबा.'
-          : 'क्या मैं अभी आपका सुधार पक्का करके केस हल कर दूँ? “हाँ” बोलें या कीपैड 1 दबाएँ।';
+        cleanState.language === 'en-IN'
+          ? 'Should I finalize this correction and resolve your case right now? Say "yes" or press 1.'
+          : cleanState.language === 'mr-IN'
+            ? 'मी तुमची दुरुस्ती आत्ताच पक्की करू का? “हो” बोला किंवा 1 दाबा.'
+            : 'क्या मैं अभी आपका सुधार पक्का करके केस हल कर दूँ? “हाँ” बोलें या कीपैड 1 दबाएँ।';
       return {
         state: {
           ...cleanState,

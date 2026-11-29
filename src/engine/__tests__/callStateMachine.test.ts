@@ -509,4 +509,39 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
       shouldRouteToConversationalAI(longHi, answered, longHiNlu.intent, longHiNlu.confidence)
     ).toBe(false);
   });
+
+  it('mirrors English cleanly in Zero-Key Browser mode including Devanagari-transliterated English STT and pure English prompts', () => {
+    const seed = getInitialSeedCases();
+
+    // 1. Chrome hi-IN Web Speech often transcribes spoken English in Devanagari script!
+    const devEnPayment = analyzeUtterance('वेयर इज़ माई पेमेंट', {
+      currentLanguage: 'hi-IN',
+      noisyLine: false,
+    });
+    expect(devEnPayment.detectedLanguage).toBe('en-IN');
+    expect(devEnPayment.intent).toBe('wage_status');
+
+    const devEnDocs = 'व्हाट डॉक्यूमेंट्स डू आई नीड टू कैरी टू द बैंक';
+    const devEnDocsNlu = analyzeUtterance(devEnDocs, {
+      currentLanguage: 'hi-IN',
+      noisyLine: false,
+    });
+    expect(devEnDocsNlu.detectedLanguage).toBe('en-IN');
+    const faqReply = answerWorkerQuestionLocally(devEnDocs, 'en-IN', MOCK_JOB_CARDS[0], true);
+    expect(faqReply).toContain('Bank Passbook');
+
+    // 2. Everyday English flows end-to-end with zero Hindi Devanagari mixed into English replies
+    let s = answerIncomingCall(createInitialCallState(MOCK_JOB_CARDS[0].phoneNumber, false)).state;
+    const t1 = handleWorkerSpeech(s, 'My payment is not received yet', seed);
+    expect(t1.state.language).toBe('en-IN');
+    expect(t1.effect.speakText).not.toMatch(/[\u0900-\u097F]/);
+
+    const t2 = handleWorkerSpeech(t1.state, 'Yes please', seed);
+    expect(t2.state.language).toBe('en-IN');
+    expect(t2.effect.speakText).not.toMatch(/[\u0900-\u097F]/);
+
+    const t3 = handleWorkerSpeech(t2.state, 'Yes', seed);
+    expect(t3.state.language).toBe('en-IN');
+    expect(t3.effect.speakText).not.toMatch(/[\u0900-\u097F]/);
+  });
 });

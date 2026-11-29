@@ -155,6 +155,7 @@ function encodePcmToWav16k(
 class VoiceAdapterController {
   private currentAudio: HTMLAudioElement | null = null;
   private currentAudioUrl: string | null = null;
+  private activeUtterance: SpeechSynthesisUtterance | null = null;
   private fallbackTimer: number | null = null;
   private recognition: BrowserSpeechRecognition | null = null;
 
@@ -458,6 +459,7 @@ class VoiceAdapterController {
       window.clearTimeout(this.fallbackTimer);
       this.fallbackTimer = null;
     }
+    this.activeUtterance = null;
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
     }
@@ -592,15 +594,106 @@ class VoiceAdapterController {
     }
   }
 
-  private speakWithBrowserSynthesis(
+  private splitIntoSpeechChunks(text: string): string[] {
+    const cleaned = text.replace(/\s+/g, ' ').trim();
+    if (!cleaned) return [];
+    const rawSentences = cleaned.match(/[^।?!.]+[।?!.]*/g) ?? [cleaned];
+    const chunks: string[] = [];
+
+    for (const rawSentence of rawSentences) {
+      const sentence = rawSentence.trim();
+      if (!sentence) continue;
+      if (sentence.length <= 125) {
+        chunks.push(sentence);
+        continue;
+      }
+      const parts = sentence.split(/([—–;,])/);
+      let current = '';
+      for (let i = 0; i < parts.length; i += 2) {
+        const piece = `${parts[i]}${parts[i + 1] ?? ''}`.trim();
+        if (!piece) continue;
+        if (current && current.length + piece.length + 1 > 125) {
+          chunks.push(current);
+          current = piece;
+        } else {
+          current = current ? `${current} ${piece}` : piece;
+        }
+      }
+      if (current) chunks.push(current);
+    }
+
+    return chunks.length > 0 ? chunks : [cleaned];
+  }
+
+  private async getBrowserVoicesWithWait(synth: SpeechSynthesis): Promise<SpeechSynthesisVoice[]> {
+    const initial = synth.getVoices();
+    if (initial.length > 0) return initial;
+    return await new Promise<SpeechSynthesisVoice[]>((resolve) => {
+      let settled = false;
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        synth.removeEventListener('voiceschanged', finish);
+        resolve(synth.getVoices());
+      };
+      synth.addEventListener('voiceschanged', finish);
+      window.setTimeout(finish, 250);
+    });
+  }
+
+  private speakSingleBrowserChunk(
+    synth: SpeechSynthesis,
+    chunk: string,
+    language: SupportedLanguage,
+    matchedVoice: SpeechSynthesisVoice | undefined,
+    rate: number,
+    genId: number
+  ): Promise<void> {
+    return new Promise<void>((resolve) => {
+      if (genId !== this.speechGenerationId) {
+        resolve();
+        return;
+      }
+      const utterance = new SpeechSynthesisUtterance(chunk);
+      this.activeUtterance = utterance;
+      utterance.lang = language;
+      utterance.rate = Math.max(0.65, Math.min(1.15, rate));
+      utterance.pitch = 1.02;
+      if (matchedVoice) {
+        utterance.voice = matchedVoice;
+      }
+
+      let finished = false;
+      const cleanDone = () => {
+        if (finished) return;
+        finished = true;
+        if (this.fallbackTimer !== null) {
+          window.clearTimeout(this.fallbackTimer);
+          this.fallbackTimer = null;
+        }
+        if (this.activeUtterance === utterance) {
+          this.activeUtterance = null;
+        }
+        resolve();
+      };
+
+      utterance.onend = cleanDone;
+      utterance.onerror = cleanDone;
+      const maxWaitMs = Math.max(5500, Math.round((chunk.length * 165) / Math.max(0.65, rate)));
+      this.fallbackTimer = window.setTimeout(cleanDone, maxWaitMs);
+      synth.speak(utterance);
+    });
+  }
+
+  private async speakWithBrowserSynthesis(
     text: string,
     language: SupportedLanguage,
     rate: number,
     genId: number,
     callbacks?: SpeakCallbacks
   ): Promise<void> {
-    return new Promise<void>((resolve) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      await new Promise<void>((resolve) => {
         callbacks?.onStart?.();
         const estMs = Math.max(1400, Math.min(4800, text.length * 42));
         this.fallbackTimer = Number(
@@ -611,70 +704,34 @@ class VoiceAdapterController {
             resolve();
           }, estMs)
         );
-        return;
-      }
+      });
+      return;
+    }
 
-      const synth = window.speechSynthesis;
-      const voices = synth.getVoices();
-      const langPrefix = language.split('-')[0].toLowerCase();
-      const matchedVoice =
-        voices.find((v) => v.lang.toLowerCase() === language.toLowerCase()) ||
-        voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
-        voices.find((v) => v.lang.toLowerCase().includes('in'));
+    const synth = window.speechSynthesis;
+    const voices = await this.getBrowserVoicesWithWait(synth);
+    if (genId !== this.speechGenerationId) return;
 
-      const utterance = new SpeechSynthesisUtterance(text);
-      utterance.lang = language;
-      utterance.rate = Math.max(0.65, Math.min(1.15, rate));
-      utterance.pitch = 1.02;
-      if (matchedVoice) {
-        utterance.voice = matchedVoice;
-      }
+    const langPrefix = language.split('-')[0].toLowerCase();
+    const matchedVoice =
+      voices.find((v) => v.lang.toLowerCase() === language.toLowerCase()) ||
+      voices.find((v) => v.lang.toLowerCase().startsWith(langPrefix)) ||
+      (language === 'hi-IN'
+        ? voices.find((v) => v.lang.toLowerCase() === 'en-in')
+        : undefined);
 
-      let finished = false;
-      const done = () => {
-        if (finished) return;
-        finished = true;
-        if (this.fallbackTimer !== null) {
-          window.clearTimeout(this.fallbackTimer);
-          this.fallbackTimer = null;
-        }
-        if (genId === this.speechGenerationId) {
-          callbacks?.onEnd?.();
-        }
-        resolve();
-      };
+    const chunks = this.splitIntoSpeechChunks(text);
+    callbacks?.onMeta?.({ provider: 'browser', cached: false, latencyMs: 12 });
+    callbacks?.onStart?.();
 
-      utterance.onstart = () => {
-        if (genId === this.speechGenerationId) {
-          callbacks?.onStart?.();
-        }
-      };
-      utterance.onend = done;
-      utterance.onerror = done;
+    for (const chunk of chunks) {
+      if (genId !== this.speechGenerationId) return;
+      await this.speakSingleBrowserChunk(synth, chunk, language, matchedVoice, rate, genId);
+    }
 
-      // Chrome speechSynthesis freezes after ~14s on long utterances; keep a generous watchdog
-      // and periodic resume() heartbeat so browser TTS fallback never stalls mid-sentence.
-      const maxWaitMs = Math.max(4500, text.length * 110);
-      const heartbeat = window.setInterval(() => {
-        if (synth.speaking && !synth.paused) {
-          synth.pause();
-          synth.resume();
-        }
-      }, 9500);
-
-      const originalDone = done;
-      const cleanDone = () => {
-        window.clearInterval(heartbeat);
-        originalDone();
-      };
-      utterance.onend = cleanDone;
-      utterance.onerror = cleanDone;
-      this.fallbackTimer = window.setTimeout(cleanDone, maxWaitMs);
-
-      callbacks?.onMeta?.({ provider: 'browser', cached: false, latencyMs: 12 });
-      callbacks?.onStart?.();
-      synth.speak(utterance);
-    });
+    if (genId === this.speechGenerationId) {
+      callbacks?.onEnd?.();
+    }
   }
 
   /**
