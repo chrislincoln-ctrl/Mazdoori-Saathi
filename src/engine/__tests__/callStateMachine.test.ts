@@ -530,6 +530,33 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
     const faqReply = answerWorkerQuestionLocally(devEnDocs, 'en-IN', MOCK_JOB_CARDS[0], true);
     expect(faqReply).toContain('Bank Passbook');
 
+    // 1b. Contractor/supervisor query in both Latin English and Chrome hi-IN Devanagari English
+    const verifiedCtx = {
+      phase: 'OFFER_COMPLAINT' as const,
+      identityVerified: true,
+      noisyLine: false,
+      callMode: 'helpline' as const,
+    };
+    const unverifiedCtx = {
+      phase: 'AWAIT_INTENT' as const,
+      identityVerified: false,
+      noisyLine: false,
+      callMode: 'helpline' as const,
+    };
+    for (const q of ["What is my contractor's name?", 'व्हाट इस माय कॉन्ट्रैक्टर्स नेम', 'व्हाट इज़ माई कांट्रेक्टर नेम']) {
+      const qNlu = analyzeUtterance(q, { currentLanguage: 'hi-IN', noisyLine: false });
+      expect(qNlu.detectedLanguage).toBe('en-IN');
+      expect(shouldRouteToConversationalAI(q, verifiedCtx, qNlu.intent)).toBe(true);
+      expect(shouldRouteToConversationalAI(q, unverifiedCtx, qNlu.intent)).toBe(true);
+
+      const verifiedAns = answerWorkerQuestionLocally(q, 'en-IN', MOCK_JOB_CARDS[0], true);
+      expect(verifiedAns).toContain('Rameshwar Prasad');
+      expect(verifiedAns).toContain('Anil Kumar Verma');
+
+      const unverifiedAns = answerWorkerQuestionLocally(q, 'en-IN', MOCK_JOB_CARDS[0], false);
+      expect(unverifiedAns).toContain('Private contractors are not permitted');
+    }
+
     // 2. Everyday English flows end-to-end with zero Hindi Devanagari mixed into English replies
     let s = answerIncomingCall(createInitialCallState(MOCK_JOB_CARDS[0].phoneNumber, false)).state;
     const t1 = handleWorkerSpeech(s, 'My payment is not received yet', seed);
