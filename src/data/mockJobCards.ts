@@ -17,6 +17,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     workerName: 'Sunita Devi',
     workerNameLocalized: {
       'hi-IN': 'सुनीता देवी',
+      'en-IN': 'Sunita Devi',
       'mr-IN': 'सुनीता देवी',
       'bn-IN': 'সুনীতা দেবী',
       'te-IN': 'సునీతా దేవి',
@@ -26,6 +27,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     village: 'Rampur',
     villageLocalized: {
       'hi-IN': 'रामपुर',
+      'en-IN': 'Rampur',
       'mr-IN': 'रामपूर',
       'bn-IN': 'রামপুর',
       'te-IN': 'రాంపూర్',
@@ -45,6 +47,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     assignedVolunteer: 'Savitri Didi',
     assignedVolunteerLocalized: {
       'hi-IN': 'सावित्री दीदी',
+      'en-IN': 'Savitri Didi',
       'mr-IN': 'सावित्री ताई',
       'bn-IN': 'সাবিত্রী দিদি',
       'te-IN': 'సావిత్రి అక్క',
@@ -70,6 +73,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     workerName: 'Ramesh Yadav',
     workerNameLocalized: {
       'hi-IN': 'रमेश यादव',
+      'en-IN': 'Ramesh Yadav',
       'mr-IN': 'रमेश यादव',
       'bn-IN': 'রমেশ যাদব',
       'te-IN': 'రమేష్ యాదవ్',
@@ -79,6 +83,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     village: 'Rampur',
     villageLocalized: {
       'hi-IN': 'रामपुर',
+      'en-IN': 'Rampur',
       'mr-IN': 'रामपूर',
       'bn-IN': 'রামপুর',
       'te-IN': 'రాంపూర్',
@@ -98,6 +103,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     assignedVolunteer: 'Savitri Didi',
     assignedVolunteerLocalized: {
       'hi-IN': 'सावित्री दीदी',
+      'en-IN': 'Savitri Didi',
       'mr-IN': 'सावित्री ताई',
       'bn-IN': 'সাবিত্রী দিদি',
       'te-IN': 'సావిత్రి అక్క',
@@ -123,6 +129,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     workerName: 'Lakshmi Bai',
     workerNameLocalized: {
       'hi-IN': 'लक्ष्मी बाई',
+      'en-IN': 'Lakshmi Bai',
       'mr-IN': 'लक्ष्मीबाई',
       'bn-IN': 'লক্ষ্মী বাই',
       'te-IN': 'లక్ష్మీబాయి',
@@ -132,6 +139,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     village: 'Deoli',
     villageLocalized: {
       'hi-IN': 'देवली',
+      'en-IN': 'Deoli',
       'mr-IN': 'देवळी',
       'bn-IN': 'দেওলি',
       'te-IN': 'దేవళి',
@@ -151,6 +159,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     assignedVolunteer: 'Meera Tai',
     assignedVolunteerLocalized: {
       'hi-IN': 'मीरा दीदी',
+      'en-IN': 'Meera Tai',
       'mr-IN': 'मीरा ताई',
       'bn-IN': 'মীরা দিদি',
       'te-IN': 'మీరా అక్క',
@@ -176,6 +185,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     workerName: 'Mohan Lal',
     workerNameLocalized: {
       'hi-IN': 'मोहन लाल',
+      'en-IN': 'Mohan Lal',
       'mr-IN': 'मोहन लाल',
       'bn-IN': 'মোহন লাল',
       'te-IN': 'మోహన్ లాల్',
@@ -185,6 +195,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     village: 'Rampur',
     villageLocalized: {
       'hi-IN': 'रामपुर',
+      'en-IN': 'Rampur',
       'mr-IN': 'रामपूर',
       'bn-IN': 'রামপুর',
       'te-IN': 'రాంపూర్',
@@ -204,6 +215,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     assignedVolunteer: 'Savitri Didi',
     assignedVolunteerLocalized: {
       'hi-IN': 'सावित्री दीदी',
+      'en-IN': 'Savitri Didi',
       'mr-IN': 'सावित्री ताई',
       'bn-IN': 'সাবিত্রী দিদি',
       'te-IN': 'సావిత్రి అక్క',
@@ -229,6 +241,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     workerName: 'Kamla Devi',
     workerNameLocalized: {
       'hi-IN': 'कमला देवी',
+      'en-IN': 'Kamla Devi',
       'mr-IN': 'कमला देवी',
       'bn-IN': 'কমলা দেবী',
       'te-IN': 'కమలా దేవి',
@@ -238,6 +251,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     village: 'Rampur',
     villageLocalized: {
       'hi-IN': 'रामपुर',
+      'en-IN': 'Rampur',
       'mr-IN': 'रामपूर',
       'bn-IN': 'রামপুর',
       'te-IN': 'రాంపూర్',
@@ -258,6 +272,7 @@ export const MOCK_JOB_CARDS: MockJobCard[] = [
     assignedVolunteer: 'Savitri Didi',
     assignedVolunteerLocalized: {
       'hi-IN': 'सावित्री दीदी',
+      'en-IN': 'Savitri Didi',
       'mr-IN': 'सावित्री ताई',
       'bn-IN': 'সাবিত্রী দিদি',
       'te-IN': 'సావిత్రి అక్క',

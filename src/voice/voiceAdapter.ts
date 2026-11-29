@@ -22,6 +22,7 @@ export interface ListenCallbacks {
     confidence: number;
     latencyMs: number;
     provider: VoiceProviderMode;
+    detectedLanguage?: SupportedLanguage;
   }) => void;
   onError?: (message: string) => void;
   onEnd?: () => void;
@@ -968,7 +969,9 @@ class VoiceAdapterController {
           try {
             const form = new FormData();
             form.append('audio', wavBlob, 'utterance.wav');
-            form.append('language_code', language);
+            // Always use Sarvam 'unknown' auto-detect so switching between Hindi, English, Marathi, Bengali works seamlessly!
+            form.append('language_code', 'unknown');
+            form.append('fallback_language', language);
             form.append('mode', 'codemix');
             const headers: Record<string, string> = {};
             if (this.sessionSarvamKey) {
@@ -979,17 +982,29 @@ class VoiceAdapterController {
             const data = (await res.json()) as {
               ok?: boolean;
               transcript?: string;
+              languageCode?: string;
               confidence?: number;
               latencyMs?: number;
               message?: string;
             };
 
             if (data.ok && data.transcript && data.transcript.trim()) {
+              const lc = data.languageCode;
+              const mappedLang: SupportedLanguage | undefined =
+                lc === 'hi-IN' ||
+                lc === 'en-IN' ||
+                lc === 'mr-IN' ||
+                lc === 'bn-IN' ||
+                lc === 'te-IN' ||
+                lc === 'ta-IN'
+                  ? lc
+                  : undefined;
               callbacks.onFinal({
                 transcript: data.transcript.trim(),
                 confidence: data.confidence ?? 0.92,
                 latencyMs: data.latencyMs ?? Date.now() - startedAt,
                 provider: 'sarvam',
+                detectedLanguage: mappedLang,
               });
             } else if (data.ok && !data.transcript?.trim()) {
               if (hadSpeech) {

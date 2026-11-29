@@ -50,6 +50,7 @@ function resolveCallerPhoneFromId(callerId: string | null): string | null {
 
 const HOLDING_ACK_PHRASES: Record<SupportedLanguage, string> = {
   'hi-IN': 'जी, लाइन पर बने रहिए, मैं अभी आपका समाधान देख कर बताती हूँ।',
+  'en-IN': 'Sure, please stay on the line, I am checking the best solution for you right now.',
   'mr-IN': 'हो, लाइनवर थांबा, मी आत्ताच तुमची माहिती पाहून सांगते.',
   'bn-IN': 'হ্যাঁ, লাইনে থাকুন, আমি এখনই দেখে বলছি।',
   'te-IN': 'అవును, లైన్‌లో ఉండండి, ఇప్పుడే చూసి చెబుతాను.',
@@ -146,6 +147,7 @@ export default function App() {
       if (status.sarvamConfigured) {
         // Pre-warm instant holding acknowledgements on page load so they play in <10ms on first turn
         voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['hi-IN'], 'hi-IN', 0.96);
+        voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['en-IN'], 'en-IN', 0.96);
         voiceAdapter.prewarmTts(HOLDING_ACK_PHRASES['mr-IN'], 'mr-IN', 0.96);
       }
     });
@@ -346,7 +348,12 @@ export default function App() {
   applyTransitionRef.current = applyTransition;
 
   const submitWorkerUtterance = useCallback(
-    async (text: string, providerConfidence?: number, latencyMs?: number) => {
+    async (
+      text: string,
+      providerConfidence?: number,
+      latencyMs?: number,
+      sttDetectedLang?: SupportedLanguage
+    ) => {
       const cleaned = text.trim();
       if (!cleaned || turnInFlightRef.current) return;
       turnInFlightRef.current = true;
@@ -417,43 +424,59 @@ export default function App() {
           noisyLine: current.noisyLine,
           expectingDigits: current.phase === 'ASK_JOB_CARD_DIGITS',
           latencyMs,
+          sttDetectedLang,
         });
 
+        // Seamless live language mirroring: detect the exact spoken/typed language and answer back in THAT same language!
+        const activeLanguage = localPreview.detectedLanguage;
+        const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
+        const isPureLangSwitch = localPreview.intent === 'switch_language' && wordCount <= 4;
+        const effectiveConfidence = Math.max(localPreview.confidence, providerConfidence ?? 0);
+
+        const workingState: CallMachineState =
+          !isPureLangSwitch && activeLanguage !== current.language
+            ? { ...current, language: activeLanguage }
+            : current;
+
+        if (workingState !== current) {
+          setCallState(workingState);
+          callStateRef.current = workingState;
+        }
+
         // Unified multi-question conversational router:
-        // Answers ANY follow-up question, 2nd/3rd problem, bank/document/rule/worksite query
-        // seamlessly in the SAME call without resetting to the initial greeting!
+        // Answers ANY follow-up question, 2nd/3rd problem, vacancy, bank/document/rule query
+        // seamlessly in the SAME call and in the EXACT language the worker spoke!
         const shouldUseHumanConverse =
           !walkthroughRunningRef.current &&
           shouldRouteToConversationalAI(
             cleaned,
-            current,
+            workingState,
             localPreview.intent,
-            localPreview.confidence
+            effectiveConfidence
           );
 
         // 1. Conversational / multi-question AI path -> Instant holding ack IN PARALLEL with Gemini/Sarvam + TTS!
         if (shouldUseHumanConverse) {
-          const holdText = HOLDING_ACK_PHRASES[current.language] ?? HOLDING_ACK_PHRASES['hi-IN'];
+          const holdText = HOLDING_ACK_PHRASES[activeLanguage] ?? HOLDING_ACK_PHRASES['hi-IN'];
           setIsSpeaking(true);
           setInterimText(holdText);
           const holdingDonePromise = voiceAdapter.playCachedHoldingLine(
             holdText,
-            current.language,
-            current.speechRate
+            activeLanguage,
+            workingState.speechRate
           );
 
           // Only run state-machine intent re-classification on UNVERIFIED unknown turns in AWAIT_INTENT
-          // (so verified follow-up questions NEVER get hijacked back into the rigid 1-question flow!)
           let handledByStateMachine = false;
           if (
-            !current.identityVerified &&
-            current.phase === 'AWAIT_INTENT' &&
+            !workingState.identityVerified &&
+            workingState.phase === 'AWAIT_INTENT' &&
             localPreview.intent === 'unknown'
           ) {
             const aiRes = await voiceAdapter.understandWithGenAI(
               cleaned,
-              current.phase,
-              current.language
+              workingState.phase,
+              activeLanguage
             );
             if (
               aiRes &&
@@ -485,33 +508,33 @@ export default function App() {
           }
 
           if (!handledByStateMachine) {
-            const card = current.matchedCard;
+            const card = workingState.matchedCard;
             const daysElapsed = card ? Math.abs(card.workCompletedOffsetDays) : 0;
             const comp =
               card && card.status === 'late'
                 ? Math.round(card.amountRupees * 0.0005 * Math.max(0, daysElapsed - 16) * 100) / 100
                 : 0;
-            const recentHistory = current.transcript
+            const recentHistory = workingState.transcript
               .filter((t) => t.speaker === 'worker' || t.speaker === 'system')
               .slice(-8)
               .map((t) => ({ speaker: t.speaker, text: t.text }));
 
             const human = await voiceAdapter.converseAsDidi({
               transcript: cleaned,
-              phase: current.phase,
-              languageCode: current.language,
+              phase: workingState.phase,
+              languageCode: activeLanguage,
               history: recentHistory,
               workerContext: card
                 ? {
-                    verified: current.identityVerified,
-                    workerName: card.workerNameLocalized[current.language],
-                    village: card.villageLocalized[current.language],
+                    verified: workingState.identityVerified,
+                    workerName: card.workerNameLocalized[activeLanguage],
+                    village: card.villageLocalized[activeLanguage],
                     status: card.status,
                     amountRupees: card.amountRupees,
                     daysWorked: card.daysWorked,
                     daysRecorded: card.daysRecorded,
-                    openCaseId: current.activeCaseId,
-                    volunteerName: card.assignedVolunteerLocalized[current.language],
+                    openCaseId: workingState.activeCaseId,
+                    volunteerName: card.assignedVolunteerLocalized[activeLanguage],
                     delayCompensationRupees: comp,
                     workProjectName: card.workProjectName,
                     workCode: card.workCode,
@@ -529,17 +552,23 @@ export default function App() {
             // Guaranteed local domain FAQ fallback if cloud LLM is offline / zero-key Docker mode
             const finalReply =
               human?.reply ??
-              answerWorkerQuestionLocally(cleaned, current.language, card, current.identityVerified);
+              answerWorkerQuestionLocally(
+                cleaned,
+                activeLanguage,
+                card,
+                workingState.identityVerified
+              );
 
             if (finalReply) {
               // Pre-warm the real reply audio while holding phrase finishes so handoff is seamless!
-              voiceAdapter.prewarmTts(finalReply, current.language, current.speechRate);
+              voiceAdapter.prewarmTts(finalReply, activeLanguage, workingState.speechRate);
               await holdingDonePromise;
               setIsSpeaking(false);
               setInterimText('');
               setIsChecking(false);
               const updated: CallMachineState = {
                 ...callStateRef.current,
+                language: activeLanguage,
                 phase:
                   callStateRef.current.phase === 'FOLLOWUP_RESOLUTION'
                     ? 'FOLLOWUP_RESOLUTION'
@@ -551,7 +580,8 @@ export default function App() {
                 lastSystemSpoken: finalReply,
                 lastNlu: {
                   ...localPreview,
-                  confidence: 0.95,
+                  confidence: Math.max(0.92, effectiveConfidence),
+                  noisyDegraded: false,
                   latencyMs: human?.latencyMs ?? 5,
                   nluSource: human?.provider ?? 'local-rules',
                   modelName: human?.model ?? 'rural-faq-fallback',
@@ -562,7 +592,7 @@ export default function App() {
                     id: `${Date.now()}-w`,
                     speaker: 'worker',
                     text: cleaned,
-                    language: current.language,
+                    language: activeLanguage,
                     timestamp: new Date().toLocaleTimeString('en-IN', {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -576,7 +606,7 @@ export default function App() {
                     id: `${Date.now()}-s`,
                     speaker: 'system',
                     text: finalReply,
-                    language: current.language,
+                    language: activeLanguage,
                     timestamp: new Date().toLocaleTimeString('en-IN', {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -646,11 +676,11 @@ export default function App() {
             applyTransitionRef.current(res);
           }
         },
-        onFinal: ({ transcript, confidence, latencyMs }) => {
+        onFinal: ({ transcript, confidence, latencyMs, detectedLanguage }) => {
           setIsListening(false);
           setMicLevel(0);
           setInterimText('');
-          void submitWorkerUtterance(transcript, confidence, latencyMs);
+          void submitWorkerUtterance(transcript, confidence, latencyMs, detectedLanguage);
         },
         onError: (msg) => {
           setMicLevel(0);

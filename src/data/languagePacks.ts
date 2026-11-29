@@ -123,8 +123,8 @@ export const LANGUAGE_PACKS: Record<SupportedLanguage, LanguagePack> = {
         { label: 'हाँ, सही है', text: 'हाँ' },
         { label: 'नहीं', text: 'नहीं' },
         { label: 'मराठी बोलो', text: 'मराठी' },
-        { label: 'धीरे बोलिए', text: 'धीरे बोलिए' },
-        { label: 'फिर से बोलिए', text: 'फिर से' },
+        { label: 'English', text: 'English' },
+        { label: 'বাংলা', text: 'বাংলা' },
       ],
     },
     speech: {
@@ -365,6 +365,147 @@ export const LANGUAGE_PACKS: Record<SupportedLanguage, LanguagePack> = {
     },
   },
 
+  // English (en-IN)
+  'en-IN': {
+    code: 'en-IN',
+    nativeName: 'English',
+    englishName: 'English',
+    shortLabel: 'EN',
+    scriptFamily: 'Latin',
+    isFullScripted: true,
+    callbackWindowText: 'tomorrow morning between 10 AM and 12 PM',
+    digitsSpoken: {
+      '0': 'zero',
+      '1': 'one',
+      '2': 'two',
+      '3': 'three',
+      '4': 'four',
+      '5': 'five',
+      '6': 'six',
+      '7': 'seven',
+      '8': 'eight',
+      '9': 'nine',
+    },
+    ui: {
+      missedCallReceived: 'Missed call received. Calling you back right now.',
+      callingBackIn: (sec) => `Calling back in ${sec}s...`,
+      incomingCallback: 'Incoming call from Mazdoori Saathi',
+      answerButton: 'Answer Call',
+      endCallButton: 'End Call',
+      repeatButton: 'Repeat',
+      slowButton: 'Slow Down',
+      normalSpeedButton: 'Normal Speed',
+      listeningLabel: 'Listening...',
+      checkingLabel: 'Checking your record...',
+      speakingLabel: 'Didi is speaking',
+      dataFreshness: (h) => `Record synced ${h}h ago`,
+      statusTitles: {
+        paid: 'Wages Credited',
+        pending: 'Payment In Process',
+        rejected: 'Returned by Bank',
+        missing: 'Attendance Missing',
+        late: 'Overdue > 15 Days — Compensation Applies',
+      },
+      nextSteps: {
+        paid: 'Please check and update your bank passbook or BC Sakhi receipt.',
+        pending: 'No need to travel to the bank or block office right now.',
+        rejected: 'Savitri Didi will log your case and help fix the bank-job card mismatch.',
+        missing: 'Didi will verify your workdays with the Gram Rozgar Sevak.',
+        late: 'Didi will file your statutory 0.05%/day delay compensation claim.',
+      },
+      quickUtterances: [
+        { label: 'Where is my payment?', text: 'Where is my payment?' },
+        { label: 'Yes', text: 'Yes' },
+        { label: 'No', text: 'No' },
+        { label: 'Bank documents?', text: 'What documents do I need to carry to the bank?' },
+        { label: 'Next work vacancy?', text: 'After this work is completed, is there any open work vacancy?' },
+        { label: 'Hindi', text: 'Hindi' },
+      ],
+    },
+    speech: {
+      greeting:
+        'Hello, I am Savitri Didi calling from Mazdoori Saathi. Please tell me how I can help with your wages or work today.',
+      languageSwitched:
+        'Sure, I will speak in English now. Please tell me what help you need with your wages or work.',
+      confirmIdentity: (name, village) =>
+        `Sure, let me check your record right away. First, am I speaking with ${name} from ${village} village?`,
+      askJobCardLast4:
+        'Your phone number is not linked in the record yet. Please tell me or press the last four digits of your job card.',
+      confirmJobCardDigits: (spokenDigits) =>
+        `Got it, the digits you entered are: ${spokenDigits}. Is that correct?`,
+      jobCardNotFound:
+        'Sorry, no job card matched those four digits. Please share the last four digits one more time.',
+      openCaseFirst: (caseIdSpoken, volunteer) =>
+        `First, your existing grievance number ${caseIdSpoken} is already being handled by ${volunteer}.`,
+      confirmIntentPhrase: (summary) =>
+        `Understood — you want to check: ${summary}, is that right?`,
+      statusPaid: (amount, date) =>
+        `Good news — your ₹${amount} was credited to your bank account on ${date}. Have you checked your passbook yet?`,
+      statusPaidUnverifiedGuardrail:
+        'Your payment ledger confirmation is still updating. I will not give a false promise; Savitri Didi will verify and call you.',
+      statusPending: (workDate, dueDate) =>
+        `Do not worry — your work ended on ${workDate} and wages are expected by ${dueDate}. You do not need to visit the bank right now.`,
+      statusRejected:
+        'I checked your record — the bank returned the wage because the account name did not match your job card. Your money is safe; shall I file a grievance so Didi fixes this?',
+      statusMissing: (days) =>
+        `You worked ${days} days, but your attendance is not uploaded yet. Shall I file a case so Didi verifies it with the Gram Rozgar Sevak?`,
+      statusLate: (comp, extraDays) =>
+        `Your wage is delayed beyond 15 days. For ${extraDays} extra days, you are owed about ₹${comp} in delay compensation; Savitri Didi will pursue this at the block office.`,
+      offerComplaint:
+        'Shall I register your complaint right now so our village volunteer Didi can call and help you?',
+      caseCreated: (spokenCaseId, volunteer, windowText) =>
+        `Your complaint is confirmed and logged. Your case number is ${spokenCaseId}. ${volunteer} will call you ${windowText}.`,
+      askAnythingElse: 'Is there any other question or work problem I can help you with?',
+      goodbye: 'Thank you for calling Mazdoori Saathi. Take care and goodbye.',
+      lowConfidenceReprompt:
+        'Sorry, the line was not clear. Could you please say that one more time?',
+      offerKeypadFallback:
+        'The line is still breaking up. Press 1 to hear your wage status, or press 2 to talk to Didi.',
+      silenceReprompt:
+        'Hello, I am listening — press 4 to repeat, or press 5 to slow down. How can I help you?',
+      silenceGoodbye:
+        'I could not hear a response right now. Do not worry, Savitri Didi will call you back. Goodbye.',
+      volunteerHandover: (volunteer, windowText) =>
+        `Do not worry at all. I have sent your details to ${volunteer}, who will call you ${windowText}.`,
+      slowedConfirmation: 'Sure, I will speak more slowly now.',
+      smsCaseCreated: (caseId, volunteer, windowText) =>
+        `Mazdoori Saathi: Case #${caseId} logged. ${volunteer} will call ${windowText}.`,
+      smsCaseResolved: (caseId, workerName, amount) =>
+        `Mazdoori Saathi: ${workerName}, your Case #${caseId} (₹${amount}) is resolved. Please check your passbook.`,
+      smsCallbackScheduled: (volunteer, windowText) =>
+        `Mazdoori Saathi: Callback scheduled with ${volunteer} (${windowText}).`,
+      followUpScripts: {
+        rejected: {
+          local:
+            'Hello, this is Savitri Didi. Please bring your passbook, job card, and Aadhaar to the BC Sakhi tomorrow so we can fix the name mismatch together.',
+          english: 'Resolve bank-job card name mismatch at BC Sakhi counter with passbook, job card & Aadhaar.',
+        },
+        missing: {
+          local:
+            'Hello, I have confirmed your work attendance with the Mate and GRS and submitted the correction today.',
+          english: 'Verify missing attendance with Worksite Mate & GRS.',
+        },
+        late: {
+          local:
+            'Hello, your wage is overdue past 15 days. I have prepared your 0.05%/day compensation claim for the Block Office.',
+          english: 'File statutory 0.05%/day delay compensation claim at Block Office.',
+        },
+        pending: {
+          local: 'Your payment is progressing normally inside the 15-day window.',
+          english: 'Payment inside 15-day window.',
+        },
+        paid: {
+          local: 'According to records, your wages have been credited to your account.',
+          english: 'Wages credited to account.',
+        },
+        callback_request: {
+          local: 'Hello, calling back from Mazdoori Saathi because your voice line was noisy. How can I help?',
+          english: 'Volunteer callback after noisy line.',
+        },
+      },
+    },
+  },
+
   // Language-pack config: Bengali (bn-IN)
   'bn-IN': {
     code: 'bn-IN',
@@ -448,7 +589,8 @@ export const LANGUAGE_PACKS: Record<SupportedLanguage, LanguagePack> = {
       goodbye: 'মজুরি সাথীতে কল করার জন্য ধন্যবাদ। নমস্কার।',
       lowConfidenceReprompt: 'আওয়াজ পরিষ্কার নয়, অনুগ্রহ করে আবার বলুন।',
       offerKeypadFallback: 'টাকার খবরের জন্য 1 চাপুন, অথবা দিদির জন্য 2 চাপুন।',
-      silenceReprompt: 'আপনি কি শুনতে পাচ্ছেন? অনুগ্রহ করে বলুন।',
+      silenceReprompt:
+        'আপনি কি শুনতে পাচ্ছেন? আবার শুনতে 4 চাপুন, ধীরে শুনতে 5 চাপুন, অথবা আপনার কথা বলুন।',
       silenceGoodbye: 'কোনো সাড়া মেলেনি। আমাদের দিদি কল ব্যাক করবেন। নমস্কার।',
       volunteerHandover: (v, w) => `${v} ${w} আপনাকে কল করবেন।`,
       slowedConfirmation: 'হ্যাঁ, এবার ধীরে বলব।',
@@ -549,7 +691,8 @@ export const LANGUAGE_PACKS: Record<SupportedLanguage, LanguagePack> = {
       goodbye: 'మజ్దూరీ సాథీకి కాల్ చేసినందుకు ధన్యవాదాలు. నమస్కారం.',
       lowConfidenceReprompt: 'గొంతు స్పష్టంగా వినిపించలేదు, దయచేసి మళ్ళీ చెప్పండి.',
       offerKeypadFallback: 'కూలీ వివరానికి 1 నొక్కండి, అక్కతో మాట్లాడటానికి 2 నొక్కండి.',
-      silenceReprompt: 'మీరు వింటున్నారా? దయచేసి మీ కూలీ గురించి చెప్పండి.',
+      silenceReprompt:
+        'మీరు వింటున్నారా? మళ్ళీ వినడానికి 4 నొక్కండి, నెమ్మదిగా వినడానికి 5 నొక్కండి.',
       silenceGoodbye: 'సమాధానం రాలేదు. మా అక్క మీకు తిరిగి కాల్ చేస్తారు. నమస్కారం.',
       volunteerHandover: (v, w) => `${v} ${w} మీకు కాల్ చేస్తారు.`,
       slowedConfirmation: 'సరే, ఇప్పుడు నెమ్మదిగా మాట్లాడుతాను.',
@@ -650,7 +793,8 @@ export const LANGUAGE_PACKS: Record<SupportedLanguage, LanguagePack> = {
       goodbye: 'மஜ்தூரி சாத்தியை அழைத்ததற்கு நன்றி. வணக்கம்.',
       lowConfidenceReprompt: 'குரல் தெளிவாக இல்லை, தயவுசெய்து மீண்டும் சொல்லுங்கள்.',
       offerKeypadFallback: 'கூலி விவரத்திற்கு 1, அக்காவுடன் பேச 2 அழுத்துங்கள்.',
-      silenceReprompt: 'கேட்கிறதா? தயவுசெய்து உங்கள் கூலி பற்றி சொல்லுங்கள்.',
+      silenceReprompt:
+        'கேட்கிறதா? மீண்டும் கேட்க 4, மெதுவாக கேட்க 5 அழுத்துங்கள்.',
       silenceGoodbye: 'பதில் இல்லை. எங்கள் அக்கா திரும்ப அழைப்பார். வணக்கம்.',
       volunteerHandover: (v, w) => `${v} ${w} உங்களை அழைப்பார்.`,
       slowedConfirmation: 'சரி, இப்போது மெதுவாக பேசுகிறேன்.',

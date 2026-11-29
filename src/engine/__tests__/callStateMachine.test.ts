@@ -396,4 +396,77 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
     expect(simulatedNoise.noisyDegraded).toBe(true);
     expect(simulatedNoise.confidence).toBeLessThan(0.6);
   });
+
+  it('fixes noisy-line open vacancy question drop, supports keypad 3 = No, and mirrors English/Bengali/Marathi automatically', () => {
+    const seed = getInitialSeedCases();
+
+    // 1. Exact user-reported noisy-line prompt MUST preserve Sarvam STT confidence & route to Gemini in English!
+    const vacancyQ =
+      'After this current contract thing is completed, is there any open vacancy where I can work to get a wage?';
+    const nlu = analyzeUtterance(vacancyQ, {
+      currentLanguage: 'hi-IN',
+      noisyLine: true,
+      providerConfidence: 0.92,
+    });
+    expect(nlu.noisyDegraded).toBe(false);
+    expect(nlu.confidence).toBeGreaterThanOrEqual(0.85);
+    expect(nlu.detectedLanguage).toBe('en-IN');
+    expect(
+      shouldRouteToConversationalAI(
+        vacancyQ,
+        {
+          phase: 'OFFER_COMPLAINT',
+          identityVerified: true,
+          noisyLine: true,
+          callMode: 'helpline',
+        },
+        nlu.intent,
+        nlu.confidence
+      )
+    ).toBe(true);
+
+    // Local English FAQ fallback must answer open vacancy & upcoming works cleanly
+    const engFaq = answerWorkerQuestionLocally(vacancyQ, 'en-IN', MOCK_JOB_CARDS[0], true);
+    expect(engFaq).toContain('83 workdays remaining');
+    expect(engFaq).toContain('Gram Rozgar Sevak');
+
+    // 2. Auto-language detection across English, Hinglish (hi-IN), Bengali, and Marathi
+    expect(
+      analyzeUtterance('What documents should I carry to the bank?', {
+        currentLanguage: 'hi-IN',
+        noisyLine: false,
+      }).detectedLanguage
+    ).toBe('en-IN');
+    expect(
+      analyzeUtterance('payment pending hai kya', {
+        currentLanguage: 'hi-IN',
+        noisyLine: false,
+      }).detectedLanguage
+    ).toBe('hi-IN');
+    expect(
+      analyzeUtterance('আমার ব্যাংকের কাগজপত্র কি লাগবে?', {
+        currentLanguage: 'hi-IN',
+        noisyLine: false,
+      }).detectedLanguage
+    ).toBe('bn-IN');
+    expect(
+      analyzeUtterance('बँकेत कोणती कागदपत्रे न्यावी लागतील?', {
+        currentLanguage: 'hi-IN',
+        noisyLine: false,
+      }).detectedLanguage
+    ).toBe('mr-IN');
+
+    // 3. Keypad 3 = "नहीं" (No) on confirmation phases without losing digit entry
+    let s = answerIncomingCall(createInitialCallState(MOCK_JOB_CARDS[0].phoneNumber, false)).state;
+    s = handleWorkerSpeech(s, 'मेरा पैसा नहीं आया', seed).state;
+    s = handleWorkerSpeech(s, 'हाँ', seed).state;
+    s = handleWorkerSpeech(s, 'हाँ', seed).state; // OFFER_COMPLAINT
+    const declinedComplaint = handleDtmfDigit(s, '3', seed);
+    expect(declinedComplaint.state.phase).toBe('ASK_ANYTHING_ELSE');
+    expect(declinedComplaint.effect.createCase).toBeUndefined();
+
+    const endedVia3 = handleDtmfDigit(declinedComplaint.state, '3', seed);
+    expect(endedVia3.state.phase).toBe('ENDED');
+    expect(endedVia3.effect.endCall).toBe(true);
+  });
 });

@@ -158,7 +158,20 @@ const VALID_INTENTS = new Set([
   'digits_input',
   'unknown',
 ]);
-const VALID_LANGS = new Set(['hi-IN', 'mr-IN', 'bn-IN', 'te-IN', 'ta-IN']);
+const VALID_LANGS = new Set(['hi-IN', 'en-IN', 'mr-IN', 'bn-IN', 'te-IN', 'ta-IN']);
+
+function normalizeDetectedLang(code?: string | null, fallback = 'hi-IN'): string {
+  const raw = String(code || '').trim();
+  if (VALID_LANGS.has(raw)) return raw;
+  const lower = raw.toLowerCase();
+  if (lower.startsWith('en')) return 'en-IN';
+  if (lower.startsWith('mr')) return 'mr-IN';
+  if (lower.startsWith('bn')) return 'bn-IN';
+  if (lower.startsWith('te')) return 'te-IN';
+  if (lower.startsWith('ta')) return 'ta-IN';
+  if (lower.startsWith('hi')) return 'hi-IN';
+  return VALID_LANGS.has(fallback) ? fallback : 'hi-IN';
+}
 
 const UNDERSTAND_SYSTEM_PROMPT = `You are a fast, strict JSON intent classifier for "Mazdoori Saathi", a Hindi/Marathi/Indian-language + English voice helpline for MGNREGA / VB-G RAM G rural wage workers.
 Output ONLY a single valid JSON object with NO markdown fences and NO extra explanation.
@@ -168,7 +181,7 @@ Schema:
   "action": "start_call" | "in_call_intent" | "ignore",
   "callerId": "sunita-devi" | "ramesh-yadav" | "lakshmi-bai" | "mohan-lal" | "kamla-devi" | "unknown" | null,
   "intent": "wage_status" | "complaint" | "confirm_yes" | "confirm_no" | "repeat" | "slower" | "volunteer" | "goodbye" | "switch_language" | "digits_input" | "unknown",
-  "requestedLanguage": "hi-IN" | "mr-IN" | "bn-IN" | "te-IN" | "ta-IN" | null,
+  "requestedLanguage": "hi-IN" | "en-IN" | "mr-IN" | "bn-IN" | "te-IN" | "ta-IN" | null,
   "extractedDigits": string | null,
   "confidence": number
 }
@@ -372,15 +385,24 @@ AUTHORITATIVE RURAL WORKER KNOWLEDGE BASE (Use this to solve EVERY worker proble
 6. 125-DAY ANNUAL WORK ENTITLEMENT, NEW WORK & UNEMPLOYMENT ALLOWANCE: Under VB-G RAM G, each rural household gets up to 125 days/year (quote exact used & remaining days from the record if verified). To demand new work, apply at Gram Panchayat / GRS and take a dated receipt; if work isn't given within 15 days, worker is legally entitled to unemployment allowance.
 7. LOST / DAMAGED JOB CARD OR CHANGING BANK ACCOUNT: Both are 100% free at the Gram Panchayat / GRS office using Aadhaar + photo (for Job Card, issued within 15 days) or new Bank Passbook + Job Card + Aadhaar (to switch bank/post-office account).
 8. ZERO FEES & ANTI-BRIBE PROTECTION: Mazdoori Saathi, Job Cards, bank KYC updates, and grievance filing are 100% FREE (₹0). Never pay any bribe or commission to a Mate, middleman, or BC Sakhi; report demands immediately to Savitri Didi or the BPO.
-9. MULTIPLE QUESTIONS IN ONE CALL: A worker may ask 2, 3, 4, or more DIFFERENT questions in the same call (e.g., first payment status, then bank documents, then lost job card, then mate name, then new work). Answer EVERY SINGLE QUESTION directly and thoroughly right away, then end gently with "क्या कोई और सवाल है?" (or Marathi "आणखी काही प्रश्न आहे का?").
+9. UPCOMING VILLAGE WORK VACANCIES & NEXT WORK DEMAND: If a worker asks about open vacancies, next available work, or where to work after their current project completes, explain clearly that under MGNREGA / VB-G RAM G they can apply immediately for continuous work (up to 125 days/year; quote their exact remaining days from the record if verified) in upcoming village works such as rural road repair, check-dam/pond maintenance, plantation, and drainage works at Gram Panchayat Rampur — just submit a work demand to the Gram Rozgar Sevak (quote GRS name) and collect a dated receipt (if work isn't allotted in 15 days, unemployment allowance applies).
+10. MULTIPLE QUESTIONS IN ONE CALL: A worker may ask 2, 3, 4, or more DIFFERENT questions in the same call (e.g., first payment status, then bank documents, then lost job card, then open vacancies). Answer EVERY SINGLE QUESTION directly and thoroughly right away, then end gently with a one-sentence invitation to ask anything else in the SAME language.
 
 CRITICAL CONVERSATION RULES:
-1. NEVER re-introduce yourself ("नमस्ते, मैं मज़दूरी साथी से बोल रही हूँ...") mid-call!
-2. NEVER ask for name or village again if identity is already verified OR if they are asking a general/practical question (documents, bank visit, rules, fees, timings, job card, new work, compensation formula).
-3. LANGUAGE & LENGTH: Reply in natural warm spoken Hindi (for hi-IN) or Marathi (for mr-IN). If the worker spoke English/Hinglish, reply in simple warm Hindi (with familiar English words like Passbook, Job Card, Bank) so it sounds completely natural through Indian voice TTS. Keep replies to 2–3 clear, complete spoken sentences (around 35–55 words) so every question gets a real, actionable solution.
-4. IF CALL PHASE IS "FOLLOWUP_RESOLUTION": You ARE Savitri Didi calling back the next morning to solve their Case right now — answer their question warmly and ask if they are ready for you to finalize and resolve the case right now.
-5. ZERO JARGON & PRIVACY: Never say "As an AI", "bot", "database", "FTO", "muster roll", or "PFMS". Never invent or speak Aadhaar numbers or bank account numbers. Never claim a wage is "Paid" unless status === "paid".
-6. Return ONLY plain spoken sentences — no quotes, no markdown, no bullets.`;
+1. STRICT LANGUAGE MIRRORING (Highest Priority!):
+   - ALWAYS match the EXACT language indicated by Active Language / the worker's latest utterance!
+   - If Active Language is "en-IN" (or the worker spoke English): reply strictly in clear, warm, natural Indian English!
+   - If Active Language is "bn-IN" (or Bengali): reply strictly in natural warm Bengali script!
+   - If Active Language is "mr-IN" (or Marathi): reply strictly in natural warm spoken Marathi!
+   - If Active Language is "te-IN" / "ta-IN": reply strictly in Telugu / Tamil respectively!
+   - If Active Language is "hi-IN": reply strictly in natural warm spoken Hindi!
+   - NEVER answer an English question in Hindi or a Bengali question in Hindi!
+2. NEVER re-introduce yourself ("नमस्ते, मैं मज़दूरी साथी से बोल रही हूँ..." / "I am Mazdoori Saathi...") mid-call!
+3. NEVER ask for name or village again if identity is already verified OR if they are asking a general/practical question (documents, bank visit, rules, fees, timings, job card, new work/vacancies, compensation formula).
+4. LENGTH & CLARITY: Keep replies to 2–3 clear, complete spoken sentences (around 35–55 words) so every question gets a real, actionable solution.
+5. IF CALL PHASE IS "FOLLOWUP_RESOLUTION": You ARE Savitri Didi calling back the next morning to solve their Case right now — answer their question warmly and ask if they are ready for you to finalize and resolve the case right now.
+6. ZERO JARGON & PRIVACY: Never say "As an AI", "bot", "database", "FTO", "muster roll", or "PFMS". Never invent or speak Aadhaar numbers or bank account numbers. Never claim a wage is "Paid" unless status === "paid".
+7. Return ONLY plain spoken sentences — no quotes, no markdown, no bullets.`;
 
 export async function runConverseRequest(params: {
   transcript: string;
@@ -435,12 +457,12 @@ export async function runConverseRequest(params: {
     .join('\n');
 
   const userPrompt = [
-    `Active Language: ${params.languageCode}`,
+    `Active Language (MUST reply ONLY in this language): ${params.languageCode}`,
     `Call Phase: ${params.phase}`,
     `Record Context: ${safeRecordSummary}`,
     recentHistory ? `Recent Conversation:\n${recentHistory}` : '',
     `Worker just asked/said: "${transcript.slice(0, 400)}"`,
-    `Give a warm, direct, solution-focused human reply as Didi (2–3 concise sentences, NEVER re-introduce yourself):`,
+    `Give a warm, direct, solution-focused human reply as Didi strictly matching the worker's language (${params.languageCode}, 2–3 concise sentences, NEVER re-introduce yourself):`,
   ]
     .filter(Boolean)
     .join('\n');
@@ -635,14 +657,13 @@ export async function runSttRequest(params: {
       }
     };
 
-    let attempt = await callSarvamSttOnce(params.languageCode || 'hi-IN');
+    let attempt = await callSarvamSttOnce(params.languageCode || 'unknown');
     if (
       attempt.ok &&
-      !(attempt.data.transcript || '').trim() &&
-      params.languageCode !== 'unknown'
+      !(attempt.data.transcript || '').trim()
     ) {
-      // Retry once with automatic language detection ('unknown') if first pass returned empty (e.g. English/mixed speech)
-      const retry = await callSarvamSttOnce('unknown');
+      const retryLang = params.languageCode === 'unknown' ? 'hi-IN' : 'unknown';
+      const retry = await callSarvamSttOnce(retryLang);
       if (retry.ok && (retry.data.transcript || '').trim()) {
         attempt = retry;
       }
@@ -680,10 +701,10 @@ export async function runSttRequest(params: {
         provider: 'sarvam',
         model: DEFAULT_STT_MODEL,
         transcript: data.transcript || '',
-        languageCode: data.language_code || params.languageCode,
+        languageCode: normalizeDetectedLang(data.language_code, params.languageCode === 'unknown' ? 'hi-IN' : params.languageCode),
         confidence:
           typeof data.language_probability === 'number'
-            ? Math.max(0.72, Math.min(0.99, data.language_probability))
+            ? Math.max(0.75, Math.min(0.99, data.language_probability))
             : 0.92,
         latencyMs: Date.now() - startedAt,
       },

@@ -1,4 +1,4 @@
-export type SupportedLanguage = 'hi-IN' | 'mr-IN' | 'bn-IN' | 'te-IN' | 'ta-IN';
+export type SupportedLanguage = 'hi-IN' | 'en-IN' | 'mr-IN' | 'bn-IN' | 'te-IN' | 'ta-IN';
 
 export type WageStatus = 'paid' | 'pending' | 'rejected' | 'missing' | 'late';
 

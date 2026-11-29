@@ -561,29 +561,38 @@ export function answerVolunteerFollowupCall(
   const spokenCaseId = spellDigitsInLanguage(targetCase.caseId, pack);
   const amount = targetCase.amountRupees || card?.amountRupees || 2844;
   const isMr = lang === 'mr-IN';
+  const isEn = lang === 'en-IN';
 
   let greeting: string;
   if (targetCase.issueType === 'rejected') {
     const bank = card?.bankBranchName.split('(')[0].trim() ?? 'ग्रामीण बैंक';
-    greeting = isMr
-      ? `नमस्कार ${workerName} जी, मी तुमच्या गावातील सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी बँक आणि ग्राम रोजगार सेवकांशी बोलून तुमचा नाव दुरुस्ती अर्ज तयार ठेवला आहे. पासबुक आणि जॉब कार्ड तयार आहे का, म्हणजे मी आत्ताच सुधारणा पक्की करून ${amount} रुपये सुरू करते?`
-      : `नमस्ते ${workerName} जी, मैं आपके गाँव की साथी सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने ${bank} की बीसी सखी और रोज़गार सेवक जी से बात कर ली है — आपका नाम मिलान सुधार तैयार है। क्या आपके पास पासबुक और जॉब कार्ड है, ताकि मैं अभी सुधार पक्का करके आपका ${amount} रुपये भुगतान चालू करवा दूँ?`;
+    greeting = isEn
+      ? `Hello ${workerName}, this is Savitri Didi calling from your village regarding Case ${spokenCaseId}. I spoke with the BC Sakhi at ${bank} and your Gram Rozgar Sevak, and your name-match correction is ready. Do you have your passbook and job card ready so I can finalize this and release your ₹${amount}?`
+      : isMr
+        ? `नमस्कार ${workerName} जी, मी तुमच्या गावातील सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी बँक आणि ग्राम रोजगार सेवकांशी बोलून तुमचा नाव दुरुस्ती अर्ज तयार ठेवला आहे. पासबुक आणि जॉब कार्ड तयार आहे का, म्हणजे मी आत्ताच सुधारणा पक्की करून ${amount} रुपये सुरू करते?`
+        : `नमस्ते ${workerName} जी, मैं आपके गाँव की साथी सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने ${bank} की बीसी सखी और रोज़गार सेवक जी से बात कर ली है — आपका नाम मिलान सुधार तैयार है। क्या आपके पास पासबुक और जॉब कार्ड है, ताकि मैं अभी सुधार पक्का करके आपका ${amount} रुपये भुगतान चालू करवा दूँ?`;
   } else if (targetCase.issueType === 'missing') {
     const days = card?.daysWorked ?? 12;
     const mate = card?.worksiteSupervisor.split('(')[0].trim() ?? 'कार्यस्थल मेट';
-    greeting = isMr
-      ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी कामावरील मेट यांच्याकडून तुमच्या ${days} दिवसांच्या हजेरीची खात्री केली आहे. तुम्ही पूर्ण ${days} दिवस काम केले याची खात्री देता का, म्हणजे मी आत्ताच हजेरी दुरुस्ती मंजूर करते?`
-      : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने मेट ${mate} जी से आपकी ${days} दिन की हाज़िरी की पुष्टि कर ली है और रोज़गार सेवक को सुधार भेज दिया है। क्या आप पुष्टि करते हैं कि आपने पूरे ${days} दिन काम किया था, ताकि मैं अभी हाज़िरी सुधार पक्का कर दूँ?`;
+    greeting = isEn
+      ? `Hello ${workerName}, this is Savitri Didi calling for Case ${spokenCaseId}. I verified all ${days} of your workdays with ${mate} and sent the correction to the GRS. Can you confirm you worked all ${days} days so I finalize it now?`
+      : isMr
+        ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी कामावरील मेट यांच्याकडून तुमच्या ${days} दिवसांच्या हजेरीची खात्री केली आहे. तुम्ही पूर्ण ${days} दिवस काम केले याची खात्री देता का, म्हणजे मी आत्ताच हजेरी दुरुस्ती मंजूर करते?`
+        : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने मेट ${mate} जी से आपकी ${days} दिन की हाज़िरी की पुष्टि कर ली है और रोज़गार सेवक को सुधार भेज दिया है। क्या आप पुष्टि करते हैं कि आपने पूरे ${days} दिन काम किया था, ताकि मैं अभी हाज़िरी सुधार पक्का कर दूँ?`;
   } else if (targetCase.issueType === 'late') {
     const comp = Math.max(1, Math.round(targetCase.estimatedCompensationRupees || 11));
     const daysLate = targetCase.daysLate || 24;
-    greeting = isMr
-      ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी गट विकास अधिकाऱ्यांकडे तुमच्या ${daysLate} दिवसांच्या उशिरासाठी ${comp} रुपये भरपाईचा दावा तयार केला आहे. मी आत्ताच दावा मंजूर करून तुमचे ${amount} रुपये सुरू करू का?`
-      : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने ब्लॉक ऑफिसर के यहाँ आपकी ${daysLate} दिन की देरी और ${comp} रुपये मुआवज़े की अर्ज़ी तैयार कर दी है। क्या मैं अभी इसे पक्का दर्ज करके आपका ${amount} रुपये और मुआवज़ा चालू करवा दूँ?`;
+    greeting = isEn
+      ? `Hello ${workerName}, this is Savitri Didi calling for Case ${spokenCaseId}. I prepared your Block Office delay claim for ₹${comp} compensation after ${daysLate} days. Shall I finalize it now so your ₹${amount} releases immediately?`
+      : isMr
+        ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी गट विकास अधिकाऱ्यांकडे तुमच्या ${daysLate} दिवसांच्या उशिरासाठी ${comp} रुपये भरपाईचा दावा तयार केला आहे. मी आत्ताच दावा मंजूर करून तुमचे ${amount} रुपये सुरू करू का?`
+        : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने ब्लॉक ऑफिसर के यहाँ आपकी ${daysLate} दिन की देरी और ${comp} रुपये मुआवज़े की अर्ज़ी तैयार कर दी है। क्या मैं अभी इसे पक्का दर्ज करके आपका ${amount} रुपये और मुआवज़ा चालू करवा दूँ?`;
   } else {
-    greeting = isMr
-      ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी पंचायत आणि बँकेची पूर्ण माहिती तपासली असून दुरुस्ती तयार आहे. मी आत्ताच तुमची केस निकाली काढून ${amount} रुपये भुगतान सुरू करू का?`
-      : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने पंचायत और बैंक का पूरा रिकॉर्ड जाँच लिया है और सुधार तैयार है। क्या मैं अभी आपका केस पक्का करके ${amount} रुपये भुगतान चालू करवा दूँ?`;
+    greeting = isEn
+      ? `Hello ${workerName}, this is Savitri Didi calling for Case ${spokenCaseId}. I checked your Panchayat and bank record and prepared the fix. Shall I resolve your case now to release ₹${amount}?`
+      : isMr
+        ? `नमस्कार ${workerName} जी, मी सावित्री ताई बोलतेय, केस नंबर ${spokenCaseId} साठी. मी पंचायत आणि बँकेची पूर्ण माहिती तपासली असून दुरुस्ती तयार आहे. मी आत्ताच तुमची केस निकाली काढून ${amount} रुपये भुगतान सुरू करू का?`
+        : `नमस्ते ${workerName} जी, मैं सावित्री दीदी बोल रही हूँ, केस नंबर ${spokenCaseId} के लिए। मैंने पंचायत और बैंक का पूरा रिकॉर्ड जाँच लिया है और सुधार तैयार है। क्या मैं अभी आपका केस पक्का करके ${amount} रुपये भुगतान चालू करवा दूँ?`;
   }
 
   return {
@@ -617,6 +626,7 @@ function finalizeFollowupResolution(
   const workerName = card?.workerNameLocalized[lang] ?? targetCase?.workerName ?? 'जी';
   const amount = targetCase?.amountRupees || card?.amountRupees || 2844;
   const isMr = lang === 'mr-IN';
+  const isEn = lang === 'en-IN';
 
   const issueType = targetCase?.issueType ?? card?.status ?? 'rejected';
   let resolutionSummaryEn = 'Panchayat & bank correction verified · Payment re-queued for 48–72 hr credit';
@@ -643,9 +653,11 @@ function finalizeFollowupResolution(
       : `ब्लॉक ऑफिस में आपकी मज़दूरी और देरी का मुआवज़ा दोनों पक्के मंजूर हो गए हैं`;
   }
 
-  const spoken = isMr
-    ? `खूप छान ${workerName} जी! तुमचा केस नंबर ${spokenCaseId} आता पूर्णपणे सोडवला आहे — ${resolutionActionLocal} आणि ${amount} रुपये ४८ ते ७२ तासांत थेट तुमच्या खात्यात जमा होतील. मी तुम्हाला पक्का एसएमएस पाठवला आहे, अजून काही विचारायचे आहे का?`
-    : `बहुत बढ़िया ${workerName} जी! मैंने आपका केस नंबर ${spokenCaseId} अभी पक्का करके हल कर दिया है — ${resolutionActionLocal} और आपका ${amount} रुपये 48 से 72 घंटे में सीधे खाते में आ जाएगा। मैंने आपके फोन पर पक्का एसएमएस भी भेज दिया है। क्या और कुछ पूछना है?`;
+  const spoken = isEn
+    ? `Wonderful ${workerName}! I have finalized and resolved your Case ${spokenCaseId} — ${resolutionSummaryEn}. Your ₹${amount} will credit directly within 48 to 72 hours, and I sent a confirmation SMS to your phone. Do you have any other question?`
+    : isMr
+      ? `खूप छान ${workerName} जी! तुमचा केस नंबर ${spokenCaseId} आता पूर्णपणे सोडवला आहे — ${resolutionActionLocal} आणि ${amount} रुपये ४८ ते ७२ तासांत थेट तुमच्या खात्यात जमा होतील. मी तुम्हाला पक्का एसएमएस पाठवला आहे, अजून काही विचारायचे आहे का?`
+      : `बहुत बढ़िया ${workerName} जी! मैंने आपका केस नंबर ${spokenCaseId} अभी पक्का करके हल कर दिया है — ${resolutionActionLocal} और आपका ${amount} रुपये 48 से 72 घंटे में सीधे खाते में आ जाएगा। मैंने आपके फोन पर पक्का एसएमएस भी भेज दिया है। क्या और कुछ पूछना है?`;
 
   const resolvedCard: StatusCardDisplay = {
     status: 'paid',
@@ -788,9 +800,13 @@ export function handleDtmfDigit(
       const prefix =
         nextRate < 0.8
           ? pack.speech.slowedConfirmation
-          : state.language === 'mr-IN'
-            ? 'हो, आता मी सामान्य वेगाने बोलते.'
-            : 'जी, अब मैं सामान्य गति से बोलूँगी।';
+          : state.language === 'en-IN'
+            ? 'Sure, I will speak at normal speed now.'
+            : state.language === 'mr-IN'
+              ? 'हो, आता मी सामान्य वेगाने बोलते.'
+              : state.language === 'bn-IN'
+                ? 'হ্যাঁ, এবার স্বাভাবিক গতিতে বলছি।'
+                : 'जी, अब मैं सामान्य गति से बोलूँगी।';
       const reply = `${prefix} ${state.lastSystemSpoken || pack.speech.greeting}`;
       return {
         state: {
@@ -829,7 +845,7 @@ export function handleDtmfDigit(
     return switchCallLanguage(withDtmf, 'mr-IN', 'Switched to Marathi via Keypad 2');
   }
 
-  // Press 1 for Yes / 2 for No on confirmation phases
+  // Press 1 for Yes / 3 (or 2) for No on confirmation phases
   if (
     state.phase === 'CONFIRM_INTENT' ||
     state.phase === 'VERIFY_IDENTITY' ||
@@ -844,7 +860,7 @@ export function handleDtmfDigit(
         bypassNoise: true,
       });
     }
-    if (digit === '2') {
+    if (digit === '3' || digit === '2') {
       return handleWorkerSpeech(withDtmf, 'नहीं', existingCases, {
         providerConfidence: 1.0,
         bypassNoise: true,
@@ -983,8 +999,15 @@ export function handleWorkerSpeech(
       }
     : localNlu;
 
+  // Auto-mirror language when caller speaks in another supported language (e.g. English/Bengali/Marathi)
+  const mirroredLanguage =
+    nlu.intent !== 'switch_language' && nlu.detectedLanguage !== state.language
+      ? nlu.detectedLanguage
+      : state.language;
+
   const baseState: CallMachineState = {
     ...state,
+    language: mirroredLanguage,
     silenceCount: 0,
     lastNlu: nlu,
     transcript: appendEntry(state.transcript, {
@@ -1417,9 +1440,13 @@ export function handleWorkerSpeech(
       // NEVER re-introduce "Namaste, main Mazdoori Saathi..." mid-call!
       // Instead warmly invite the worker's next question while preserving verified state.
       const inviteNext =
-        cleanState.language === 'mr-IN'
-          ? 'हो नक्की सांगा, तुमची दुसरी कोणती अडचण किंवा प्रश्न आहे? मी इथेच ऐकत आहे.'
-          : 'जी बिल्कुल बताइए, आपकी दूसरी क्या समस्या या सवाल है? मैं यहीं सुन रही हूँ।';
+        cleanState.language === 'en-IN'
+          ? 'Sure, please go ahead — what is your next question or work issue? I am listening.'
+          : cleanState.language === 'mr-IN'
+            ? 'हो नक्की सांगा, तुमची दुसरी कोणती अडचण किंवा प्रश्न आहे? मी इथेच ऐकत आहे.'
+            : cleanState.language === 'bn-IN'
+              ? 'হ্যাঁ নিশ্চয়ই বলুন, আপনার আর কী সমস্যা বা প্রশ্ন আছে? আমি শুনছি।'
+              : 'जी बिल्कुल बताइए, आपकी दूसरी क्या समस्या या सवाल है? मैं यहीं सुन रही हूँ।';
       return {
         state: {
           ...cleanState,

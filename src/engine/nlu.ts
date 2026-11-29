@@ -115,19 +115,24 @@ const LANGUAGE_TRIGGERS: Array<{ lang: SupportedLanguage; patterns: RegExp[] }> 
       /हळू\s*बोला/,
       /बरोबर\s*आहे/,
       /होय/,
+      /बँक|कागदपत्र|आहे|नाही|किती|माझ्या|न्यावी|लागतील/,
     ],
   },
   {
     lang: 'bn-IN',
-    patterns: [/\bbengali\b/i, /\bbangla\b/i, /বাংলা/, /টাকা/, /মজুরি/, /হ্যাঁ/],
+    patterns: [/\bbengali\b/i, /\bbangla\b/i, /বাংলা/, /[\u0980-\u09FF]/],
   },
   {
     lang: 'te-IN',
-    patterns: [/\btelugu\b/i, /తెలుగు/, /కూలీ/, /డబ్బు/, /అవును/],
+    patterns: [/\btelugu\b/i, /తెలుగు/, /[\u0C00-\u0C7F]/],
   },
   {
     lang: 'ta-IN',
-    patterns: [/\btamil\b/i, /தமிழ்/, /கூலி/, /பணம்/, /ஆம்/],
+    patterns: [/\btamil\b/i, /தமிழ்/, /[\u0B80-\u0BFF]/],
+  },
+  {
+    lang: 'en-IN',
+    patterns: [/\benglish\b/i, /अंग्रेज़ी|अंग्रेजी|इंग्लिश/],
   },
   {
     lang: 'hi-IN',
@@ -135,13 +140,20 @@ const LANGUAGE_TRIGGERS: Array<{ lang: SupportedLanguage; patterns: RegExp[] }> 
   },
 ];
 
+const HINGLISH_OR_REGIONAL_LATIN_REGEX =
+  /\b(mera|mere|meri|paisa|paise|nahi|nahin|aaya|aayi|aaye|kya|hai|hain|kab|milega|milegi|bhai|didi|haan|han|theek|thik|kar|do|karo|batao|bataiye|jaana|jana|chahiye|kaam|mazdoori|majduri|majuri|bhugtan|hamar|aail|mein|ka|ki|ke|ko|hoon|hun|shuru|lagao|baje|din|kal|aaj|saathi|sathi|kaha|kahan|kaise|kyun|kyon|bol|bolo|suno|dheere|phir|dobara|shikayat|darj|aami|amar|taka|bangla|majhe|pagaar)\b/i;
+
+const ENGLISH_CUE_WORDS_REGEX =
+  /\b(what|where|when|how|why|which|who|after|before|current|contract|vacancy|vacancies|open|work|wage|wages|payment|documents?|carry|bring|travel(?:ing|ling)?|going|tomorrow|please|thank|thanks|check|problem|issue|help|need|can|will|would|should|could|is|are|there|any|this|that|my|the|for|to|get|from|bank|card|days?|fees?|free|speak|english|completed|available|next|project|job|hello|yes|no|slow|repeat)\b/gi;
+
 export function detectLanguageFromText(
   text: string,
-  currentLang: SupportedLanguage
+  currentLang: SupportedLanguage,
+  sttDetectedLang?: SupportedLanguage
 ): { detected: SupportedLanguage; explicitSwitch?: SupportedLanguage } {
   const trimmed = text.trim();
 
-  // Explicit language name request
+  // 1. Explicit language name request
   if (/\bmarathi\b/i.test(trimmed) || /मराठी/.test(trimmed)) {
     return { detected: 'mr-IN', explicitSwitch: 'mr-IN' };
   }
@@ -154,16 +166,69 @@ export function detectLanguageFromText(
   if (/\btamil\b/i.test(trimmed) || /தமிழ்/.test(trimmed)) {
     return { detected: 'ta-IN', explicitSwitch: 'ta-IN' };
   }
+  if ((/\benglish\b/i.test(trimmed) || /अंग्रेज़ी|अंग्रेजी|इंग्लिश/.test(trimmed)) && currentLang !== 'en-IN') {
+    return { detected: 'en-IN', explicitSwitch: 'en-IN' };
+  }
   if ((/\bhindi\b/i.test(trimmed) || /हिन्दी|हिंदी/.test(trimmed)) && currentLang !== 'hi-IN') {
     return { detected: 'hi-IN', explicitSwitch: 'hi-IN' };
   }
 
-  // Script & distinctive regional word detection
-  for (const trigger of LANGUAGE_TRIGGERS) {
-    if (trigger.lang === currentLang) continue;
-    if (trigger.patterns.some((rx) => rx.test(trimmed))) {
-      return { detected: trigger.lang, explicitSwitch: trigger.lang };
+  // 2. Full Unicode script detection (Bengali, Telugu, Tamil)
+  if (/[\u0980-\u09FF]/.test(trimmed)) {
+    return currentLang !== 'bn-IN'
+      ? { detected: 'bn-IN', explicitSwitch: 'bn-IN' }
+      : { detected: 'bn-IN' };
+  }
+  if (/[\u0C00-\u0C7F]/.test(trimmed)) {
+    return currentLang !== 'te-IN'
+      ? { detected: 'te-IN', explicitSwitch: 'te-IN' }
+      : { detected: 'te-IN' };
+  }
+  if (/[\u0B80-\u0BFF]/.test(trimmed)) {
+    return currentLang !== 'ta-IN'
+      ? { detected: 'ta-IN', explicitSwitch: 'ta-IN' }
+      : { detected: 'ta-IN' };
+  }
+
+  // 3. Distinctive Marathi phrases (vs Devanagari Hindi)
+  const mrRule = LANGUAGE_TRIGGERS.find((t) => t.lang === 'mr-IN')!;
+  if (mrRule.patterns.some((rx) => rx.test(trimmed))) {
+    return currentLang !== 'mr-IN'
+      ? { detected: 'mr-IN', explicitSwitch: 'mr-IN' }
+      : { detected: 'mr-IN' };
+  }
+
+  // 4. Devanagari Hindi (when not Marathi; keep mr-IN sticky for shared Devanagari words like "हो" / "नाही")
+  if (currentLang !== 'mr-IN' && /[\u0900-\u097F]/.test(trimmed)) {
+    return { detected: 'hi-IN' };
+  }
+  if (currentLang === 'mr-IN' && /(?:^|\s)(हाँ|हां|नहीं|कैसे|कहाँ|बताइए|पैसा|दीदी)(?:\s|$|[.,?!।])/.test(trimmed)) {
+    return { detected: 'hi-IN' };
+  }
+
+  // 5. Pure English detection (auto-mirrors to en-IN without hijacking Hinglish -> hi-IN)
+  const hasIndicScript = /[\u0900-\u0D7F]/.test(trimmed);
+  if (!hasIndicScript && !HINGLISH_OR_REGIONAL_LATIN_REGEX.test(trimmed)) {
+    const englishHits = trimmed.match(ENGLISH_CUE_WORDS_REGEX) ?? [];
+    if (
+      englishHits.length >= 2 ||
+      (currentLang === 'en-IN' && /^(yes|no|yeah|nope|hello|thanks?|thank\s+you|repeat|slower)$/i.test(trimmed))
+    ) {
+      return { detected: 'en-IN' };
     }
+  }
+
+  // 6. Honor Sarvam auto-detected language when text cues didn't contradict it
+  if (
+    sttDetectedLang &&
+    (sttDetectedLang === 'hi-IN' ||
+      sttDetectedLang === 'en-IN' ||
+      sttDetectedLang === 'mr-IN' ||
+      sttDetectedLang === 'bn-IN' ||
+      sttDetectedLang === 'te-IN' ||
+      sttDetectedLang === 'ta-IN')
+  ) {
+    return { detected: sttDetectedLang };
   }
 
   return { detected: currentLang };
@@ -373,6 +438,7 @@ export interface AnalyzeOptions {
   noisyLine: boolean;
   expectingDigits?: boolean;
   latencyMs?: number;
+  sttDetectedLang?: SupportedLanguage;
 }
 
 /**
@@ -382,7 +448,11 @@ export interface AnalyzeOptions {
 export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions): NluResult {
   const start = performance.now();
   const normalized = rawTranscript.trim();
-  const langCheck = detectLanguageFromText(normalized, options.currentLanguage);
+  const langCheck = detectLanguageFromText(
+    normalized,
+    options.currentLanguage,
+    options.sttDetectedLang
+  );
   const extractedDigits = extractDigitsFromSpeech(normalized);
 
   // Explicit language switch takes immediate priority
@@ -448,10 +518,16 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
     baseConf = 0.89;
   }
 
+  // If matchedIntent is 'unknown' but Sarvam STT transcribed clearly (providerConfidence >= 0.6),
+  // NEVER crush valid speech down to baseConf = 0.42! Preserve providerConfidence so Gemini handles it!
   const combinedConf =
-    options.providerConfidence !== undefined
-      ? Math.min(baseConf, options.providerConfidence)
-      : baseConf;
+    matchedIntent === 'unknown' &&
+    options.providerConfidence !== undefined &&
+    options.providerConfidence >= 0.6
+      ? options.providerConfidence
+      : options.providerConfidence !== undefined
+        ? Math.min(baseConf, options.providerConfidence)
+        : baseConf;
 
   // When noisyLine is active, ONLY degrade confidence if providerConfidence is absent
   // (e.g. simulated no-mic noisy test) or genuinely < 0.6 — never discard clean live Sarvam STT!
@@ -480,7 +556,7 @@ export function analyzeUtterance(rawTranscript: string, options: AnalyzeOptions)
 }
 
 const OPEN_QUESTION_REGEX =
-  /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|डॉक्यूमेंट्स|पेपर|पासबुक|आधार|जॉब\s*कार्ड\s*(खो|गुम|नया|कैसे|बदल|नाम|बनवा|ले|साथ)|ठेकेदार|मेट|रोज़गार\s*सेवक|रोजगार\s*सेवक|मुआवज़ा|मुआवजा|कितने\s*दिन|कितना\s*दिन|कितने\s*बजे|कब\s*तक|कैसे\s*मिलेगा|क्या\s*ले\s*जाना|क्या\s*लेकर|क्या\s*ले\s*जाऊ|किस\s*काम|कौन\s*सा\s*काम|क्या\s*करूँ|क्या\s*करूं|कैसे\s*ठीक|समाधान|उपाय|एक\s*और\s*(समस्या|सवाल|प्रॉब्लम|दिक्कत|बात)|दूसरा\s*सवाल|दूसरी\s*समस्या|बैंक\s*(जा|जाना|जाने|वाले|ब्रांच|शाखा|खाता\s*बदल)|ऑफिस|ब्लॉक|प्रधान|सरपंच|शिकायत\s*कैसे|फायदे|लाभ|नियम|अधिकार|फीस|पैसे\s*माँग|रिश्वत|घूस|नया\s*काम|काम\s*चाहिए|बेरोज़गारी|भत्ता|खो\s*गया|गुम\s*हो|स्पेलिंग|नाम\s*गलत|documents?|document|papers?|carry|bring|take\s+with|passbook|aadhaar|aadhar|lost\s+job\s*card|new\s+job\s*card|job\s*card\s*(?:lost|missing|apply|name|carry|bring|needed)|contractor|supervisor|mate|worksite|compensation|how\s+many\s+days|what\s+should\s+i|what\s+do\s+i|how\s+do\s+i|how\s+long|how\s+much\s+time|help\s+me|solution|fix|why\s+is|why\s+was|what\s+can\s+i\s+do|benefits?|rules?|entitlement|bank\s+branch|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|visit(?:ing)?\s+(?:the\s+)?bank|block\s+office|panchayat|one\s+more\s+(?:problem|question|issue|thing)|another\s+(?:problem|question|issue)|fees?|bribe|free|timings?|hours?|new\s+work|apply\s+for\s+work|unemployment\s+allowance|lost|missing\s+card|change\s+account|spelling|mismatch/i;
+  /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|डॉक्यूमेंट्स|पेपर|पासबुक|आधार|जॉब\s*कार्ड\s*(खो|गुम|नया|कैसे|बदल|नाम|बनवा|ले|साथ)|ठेकेदार|मेट|रोज़गार\s*सेवक|रोजगार\s*सेवक|मुआवज़ा|मुआवजा|कितने\s*दिन|कितना\s*दिन|कितने\s*बजे|कब\s*तक|कैसे\s*मिलेगा|क्या\s*ले\s*जाना|क्या\s*लेकर|क्या\s*ले\s*जाऊ|किस\s*काम|कौन\s*सा\s*काम|क्या\s*करूँ|क्या\s*करूं|कैसे\s*ठीक|समाधान|उपाय|एक\s*और\s*(समस्या|सवाल|प्रॉब्लम|दिक्कत|बात)|दूसरा\s*सवाल|दूसरी\s*समस्या|बैंक\s*(जा|जाना|जाने|वाले|ब्रांच|शाखा|खाता\s*बदल)|ऑफिस|ब्लॉक|प्रधान|सरपंच|शिकायत\s*कैसे|फायदे|लाभ|नियम|अधिकार|फीस|पैसे\s*माँग|रिश्वत|घूस|नया\s*काम|नया\s*प्रोजेक्ट|आगे\s*काम|अगला\s*काम|काम\s*कहाँ\s*मिलेगा|खाली\s*काम|भर्ती|काम\s*चाहिए|बेरोज़गारी|भत्ता|खो\s*गया|गुम\s*हो|स्पेलिंग|नाम\s*गलत|documents?|document|papers?|carry|bring|take\s+with|passbook|aadhaar|aadhar|lost\s+job\s*card|new\s+job\s*card|job\s*card\s*(?:lost|missing|apply|name|carry|bring|needed)|contractor|supervisor|mate|worksite|compensation|how\s+many\s+days|what\s+should\s+i|what\s+do\s+i|how\s+do\s+i|how\s+long|how\s+much\s+time|help\s+me|solution|fix|why\s+is|why\s+was|what\s+can\s+i\s+do|benefits?|rules?|entitlement|bank\s+branch|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|visit(?:ing)?\s+(?:the\s+)?bank|block\s+office|panchayat|one\s+more\s+(?:problem|question|issue|thing)|another\s+(?:problem|question|issue)|fees?|bribe|free|timings?|hours?|new\s+work|apply\s+for\s+work|unemployment\s+allowance|lost|missing\s+card|change\s+account|spelling|mismatch|vacanc(?:y|ies)|open\s+(?:work|job|position|slot)|next\s+(?:work|project|contract)|contract|after\s+this|completed|where\s+can\s+i\s+work|work\s+available|कागदपत्र|कोणती|न्यावी|लागतील|কাজ|ব্যাংক|কাগজ|কাগজপত্র|পাসবুক|আধার|ক্ষতিপূরণ/i;
 
 const EXPLICIT_COMPLAINT_ACTION_REGEX =
   /शिकायत\s*(दर्ज|लिख|कर)|तक्रार\s*नोंद|file\s+(?:a\s+)?complaint|register\s+(?:a\s+)?complaint|lodge\s+(?:a\s+)?complaint|log\s+(?:a\s+)?case/i;
@@ -502,6 +578,22 @@ export function shouldRouteToConversationalAI(
     return false;
   }
 
+  const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
+  const hasQuestionCue =
+    /[?？]/.test(cleaned) ||
+    /क्या|क्यों|कैसे|कहाँ|कहां|कौन|कितने|कितना|कब|\b(what|why|how|where|who|when|which|should|can|do\s+i|need\s+to|is\s+there)\b/i.test(
+      cleaned
+    );
+
+  // If the speaker switched language mid-sentence WHILE asking a real open question (e.g. Bengali/Marathi bank docs query),
+  // route to conversational AI in that new language instead of stopping on a bare language-switch greeting!
+  if (OPEN_QUESTION_REGEX.test(cleaned)) {
+    if (state.phase === 'OFFER_COMPLAINT' && EXPLICIT_COMPLAINT_ACTION_REGEX.test(cleaned)) {
+      return false;
+    }
+    return true;
+  }
+
   if (
     localIntent === 'repeat' ||
     localIntent === 'slower' ||
@@ -513,20 +605,6 @@ export function shouldRouteToConversationalAI(
 
   if (state.phase === 'ASK_JOB_CARD_DIGITS' || state.phase === 'CONFIRM_JOB_CARD_DIGITS') {
     return false;
-  }
-
-  const wordCount = cleaned.split(/\s+/).filter(Boolean).length;
-  const hasQuestionCue =
-    /[?？]/.test(cleaned) ||
-    /क्या|क्यों|कैसे|कहाँ|कहां|कौन|कितने|कितना|कब|\b(what|why|how|where|who|when|which|should|can|do\s+i|need\s+to)\b/i.test(
-      cleaned
-    );
-
-  if (OPEN_QUESTION_REGEX.test(cleaned)) {
-    if (state.phase === 'OFFER_COMPLAINT' && EXPLICIT_COMPLAINT_ACTION_REGEX.test(cleaned)) {
-      return false;
-    }
-    return true;
   }
 
   if (state.phase === 'FOLLOWUP_RESOLUTION') {
@@ -577,64 +655,112 @@ export function answerWorkerQuestionLocally(
   const text = transcript.trim();
   if (!text) return null;
   const isMr = lang === 'mr-IN';
-  const branch = card?.bankBranchName ?? (isMr ? 'तुमच्या ग्रामीण बँक शाखेत' : 'अपनी ग्रामीण बैंक शाखा');
+  const isEn = lang === 'en-IN';
+  const isBn = lang === 'bn-IN';
+  const branch =
+    card?.bankBranchName ??
+    (isEn
+      ? 'your local Gramin Bank branch'
+      : isMr
+        ? 'तुमच्या ग्रामीण बँक शाखेत'
+        : isBn
+          ? 'আপনার নিকটস্থ গ্রামীণ ব্যাংক শাখায়'
+          : 'अपनी ग्रामीण बैंक शाखा');
 
   if (
-    /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|पेपर|पासबुक|आधार|documents?|carry|bring|passbook|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank/i.test(
+    /कागज़|कागज|कागजात|दस्तावेज़|दस्तावेज|डॉक्यूमेंट|पेपर|पासबुक|आधार|कागदपत्र|न्यावी|documents?|carry|bring|passbook|travel(?:ing|ling)?\s+to\s+(?:the\s+)?bank|going\s+to\s+(?:the\s+)?bank|কাগজ|পাসবুক|আধার/i.test(
       text
     )
   ) {
+    if (isEn) {
+      return `Please carry your Bank Passbook, MGNREGA Job Card, and Aadhaar card (plus 2 photos for KYC update) to ${branch}. Ask the BC Sakhi or clerk to verify your name and bank seeding — do you have any other question?`;
+    }
+    if (isBn) {
+      return `ব্যাংকে যাওয়ার সময় আপনার ব্যাংক পাসবুক, জব কার্ড এবং আধার কার্ড অবশ্যই সাথে নিয়ে যান। ${branch}-এ বিসি সখী বা ব্যাংক কর্মচারীর সাথে নাম ও অ্যাকাউন্ট মিলিয়ে নিন — আর কিছু জানতে চান?`;
+    }
     return isMr
       ? `बँकेत जाताना तुमचे बँक पासबुक, नरेगा जॉब कार्ड आणि आधार कार्ड नक्की सोबत ठेवा. ${branch} येथील बीसी सखी किंवा बँक कर्मचाऱ्यांना नाव व खाते मिलान तपासायला सांगा — आणखी काही प्रश्न आहे का?`
       : `बैंक जाते समय अपना बैंक पासबुक, मज़दूरी जॉब कार्ड और आधार कार्ड ज़रूर साथ ले जाइए। ${branch} में बीसी सखी या बैंक कर्मचारी से नाम और खाते का मिलान करवा लीजिए — क्या कोई और सवाल है?`;
   }
 
   if (/ठेकेदार|मेट|रोज़गार\s*सेवक|रोजगार\s*सेवक|किस\s*काम|कौन\s*सा\s*काम|contractor|supervisor|mate|worksite/i.test(text)) {
+    const alsoDays = /कितने\s*दिन|125|नया\s*काम|vacancy|remaining\s*days|how\s+many\s+days/i.test(text);
     if (verified && card) {
+      const left = Math.max(0, card.fyDaysEntitlement - card.fyDaysUsed);
+      if (isEn) {
+        return `Your project is ${card.workProjectName} (${card.workCode}), supervised by ${card.worksiteSupervisor} and GRS ${card.gramRozgarSevak}, at ₹${card.dailyWageRate}/day.${alsoDays ? ` You still have ${left} workdays remaining out of ${card.fyDaysEntitlement}.` : ''} Anything else I can check for you?`;
+      }
       return isMr
-        ? `तुमच्या कामाचे नाव ${card.workProjectName} असून कामाचे मेट ${card.worksiteSupervisor} आणि ग्राम रोजगार सेवक ${card.gramRozgarSevak} आहेत. मजुरी दर ₹${card.dailyWageRate} प्रतिदिन आहे — आणखी काही विचारायचे आहे का?`
-        : `आपके काम का नाम ${card.workProjectNameLocalized} है, इसके मेट ${card.worksiteSupervisor} और ग्राम रोज़गार सेवक ${card.gramRozgarSevak} जी हैं। आपकी दैनिक मज़दूरी ${card.dailyWageRate} रुपये है — क्या कोई और सवाल है?`;
+        ? `तुमच्या कामाचे नाव ${card.workProjectName} असून कामाचे मेट ${card.worksiteSupervisor} आणि ग्राम रोजगार सेवक ${card.gramRozgarSevak} आहेत.${alsoDays ? ` तुमचे अजून ${left} दिवस शिल्लक आहेत.` : ''} मजुरी दर ₹${card.dailyWageRate} प्रतिदिन आहे — आणखी काही विचारायचे आहे का?`
+        : `आपके काम का नाम ${card.workProjectNameLocalized} है, इसके मेट ${card.worksiteSupervisor} और ग्राम रोज़गार सेवक ${card.gramRozgarSevak} जी हैं।${alsoDays ? ` इस साल आपके अभी ${left} दिन के काम का हक़ बाकी है।` : ''} आपकी दैनिक मज़दूरी ${card.dailyWageRate} रुपये है — क्या कोई और सवाल है?`;
+    }
+    if (isEn) {
+      return 'Private contractors are not permitted on these public works; your Gram Panchayat Worksite Mate and Gram Rozgar Sevak manage attendance and worksites. Anything else I can help with?';
     }
     return isMr
       ? 'नरेगा कामावर खाजगी ठेकेदाराला परवानगी नसते; गावातील मेट आणि ग्राम रोजगार सेवक हजेरी व कामाची जबाबदारी पाहतात. आणखी काही विचारायचे आहे का?'
       : 'इस योजना में निजी ठेकेदार की अनुमति नहीं होती; आपके गाँव के कार्यस्थल मेट और ग्राम रोज़गार सेवक हाज़िरी और काम देखते हैं। क्या कोई और सवाल है?';
   }
 
-  if (/फीस|रिश्वत|घूस|खर्च|पैसे\s*माँग|fees?|bribe|free|charge/i.test(text)) {
-    return isMr
-      ? 'ही सेवा पूर्णपणे मोफत आहे — बँक सुधारणा, जॉब कार्ड किंवा तक्रारीसाठी कोणालाही एक रुपयाही देऊ नका. कोणी पैसे मागितल्यास सावित्री ताईंना लगेच सांगा; आणखी काही प्रश्न आहे का?'
-      : 'यह सेवा पूरी तरह मुफ़्त है — बैंक सुधार, जॉब कार्ड या शिकायत के लिए किसी को एक रुपया भी न दें। कोई पैसे माँगे तो तुरंत सावित्री दीदी या ब्लॉक ऑफिसर को बताइए; क्या कोई और सवाल है?';
-  }
-
-  if (/मुआवज़ा|मुआवजा|compensation|delay|15\s*day|पंद्रह\s*दिन/i.test(text)) {
-    return isMr
-      ? 'काम पूर्ण झाल्यापासून १५ दिवसांत मजुरी मिळणे हा तुमचा हक्क आहे; १६व्या दिवसापासून रोज ०.०५ टक्के उशीर भरपाई मिळते. आणखी काही प्रश्न आहे का?'
-      : 'काम पूरा होने के 15 दिन के अंदर मज़दूरी मिलना आपका अधिकार है; 16वें दिन से हर दिन 0.05 प्रतिशत देरी का मुआवज़ा मिलता है। क्या कोई और सवाल है?';
-  }
-
   if (
-    /कितने\s*दिन|125|नया\s*काम|काम\s*चाहिए|बेरोज़गारी|भत्ता|how\s+many\s+days|new\s+work|apply\s+for\s+work|entitlement|unemployment/i.test(
+    /कितने\s*दिन|125|नया\s*काम|नया\s*प्रोजेक्ट|आगे\s*काम|अगला\s*काम|काम\s*कहाँ\s*मिलेगा|खाली\s*काम|भर्ती|काम\s*चाहिए|बेरोज़गारी|भत्ता|how\s+many\s+days|new\s+work|apply\s+for\s+work|entitlement|unemployment|vacanc(?:y|ies)|open\s+(?:work|job|position|slot)|next\s+(?:work|project|contract)|contract|after\s+this|completed|where\s+can\s+i\s+work|work\s+available/i.test(
       text
     )
   ) {
     if (verified && card) {
       const left = Math.max(0, card.fyDaysEntitlement - card.fyDaysUsed);
+      if (isEn) {
+        return `Under VB-G RAM G, you still have ${left} workdays remaining out of ${card.fyDaysEntitlement} this year, with upcoming village road, pond, and plantation works at ${card.implementingAgency}. Apply to Gram Rozgar Sevak ${card.gramRozgarSevak} and take a dated receipt (if work isn't allotted in 15 days, unemployment allowance applies) — anything else?`;
+      }
+      if (isBn) {
+        return `এই বছরে আপনার মোট ${card.fyDaysEntitlement} দিনের মধ্যে এখনো ${left} দিনের কাজ বাকি আছে। পরবর্তী গ্রামীণ রাস্তা ও পুকুরের কাজের জন্য ${card.gramRozgarSevak}-এর কাছে আবেদন করে তারিখসহ রসিদ নিন — আর কিছু জানতে চান?`;
+      }
       return isMr
         ? `या वर्षात तुम्ही ${card.fyDaysUsed} दिवस काम केले आहे आणि अजून ${left} दिवसांच्या कामाचा हक्क शिल्लक आहे. नवीन कामासाठी ग्राम पंचायतीत अर्ज करून तारीख असलेली पावती घ्या — आणखी काही प्रश्न आहे का?`
-        : `इस साल आपके ${card.fyDaysUsed} दिन पूरे हो चुके हैं और अभी ${left} दिन के काम का हक़ बाकी है। नया काम माँगने के लिए ग्राम पंचायत या रोज़गार सेवक को अर्ज़ी देकर तारीख वाली रसीद ज़रूर लें — क्या कोई और सवाल है?`;
+        : `इस साल आपके ${card.fyDaysUsed} दिन पूरे हो चुके हैं और अभी ${left} दिन के काम का हक़ बाकी है। आगे गाँव के सड़क, तालाब और पौधरोपण कामों के लिए ${card.gramRozgarSevak} को अर्ज़ी देकर तारीख वाली रसीद ज़रूर लें — क्या कोई और सवाल है?`;
+    }
+    if (isEn) {
+      return `Every rural household is entitled to 125 days of guaranteed work per year, including upcoming Gram Panchayat road, pond, and plantation projects. Submit a work request to your Gram Rozgar Sevak and collect a dated receipt — if work is not given within 15 days, you get unemployment allowance. Any other question?`;
+    }
+    if (isBn) {
+      return `প্রতিটি পরিবার বছরে ১২৫ দিনের কাজের অধিকার পায়; গ্রাম পঞ্চায়েতের পরবর্তী কাজের জন্য রোজগার সেবকের কাছে আবেদন করে রসিদ নিন — ১৫ দিনে কাজ না পেলে বেকার ভাতা পাবেন। আর কিছু জানতে চান?`;
     }
     return isMr
       ? 'प्रत्येक कुटुंबाला वर्षातून १२५ दिवसांच्या कामाचा हक्क आहे; ग्राम पंचायतीत कामाची मागणी केल्यावर १५ दिवसांत काम न मिळाल्यास बेरोजगारी भत्ता मिळतो. आणखी काही प्रश्न आहे का?'
       : 'हर परिवार को साल में 125 दिन के काम का अधिकार है; ग्राम पंचायत में काम माँगने के 15 दिन में काम न मिले तो बेरोज़गारी भत्ता मिलता है। क्या कोई और सवाल है?';
   }
 
+  if (/फीस|रिश्वत|घूस|खर्च|पैसे\s*माँग|fees?|bribe|free|charge/i.test(text)) {
+    if (isEn) {
+      return 'This service, job cards, bank KYC updates, and grievance filing are 100% free — never pay a rupee or bribe to anyone. Report any demand immediately to Savitri Didi; anything else?';
+    }
+    return isMr
+      ? 'ही सेवा पूर्णपणे मोफत आहे — बँक सुधारणा, जॉब कार्ड किंवा तक्रारीसाठी कोणालाही एक रुपयाही देऊ नका. कोणी पैसे मागितल्यास सावित्री ताईंना लगेच सांगा; आणखी काही प्रश्न आहे का?'
+      : 'यह सेवा पूरी तरह मुफ़्त है — बैंक सुधार, जॉब कार्ड या शिकायत के लिए किसी को एक रुपया भी न दें। कोई पैसे माँगे तो तुरंत सावित्री दीदी या ब्लॉक ऑफिसर को बताइए; क्या कोई और सवाल है?';
+  }
+
+  if (/मुआवज़ा|मुआवजा|compensation|delay|15\s*day|पंद्रह\s*दिन/i.test(text)) {
+    if (isEn) {
+      return 'You have a legal right to receive wages within 15 days of work completion, plus 0.05% per day delay compensation starting Day 16. Do you have any other question?';
+    }
+    return isMr
+      ? 'काम पूर्ण झाल्यापासून १५ दिवसांत मजुरी मिळणे हा तुमचा हक्क आहे; १६व्या दिवसापासून रोज ०.०५ टक्के उशीर भरपाई मिळते. आणखी काही प्रश्न आहे का?'
+      : 'काम पूरा होने के 15 दिन के अंदर मज़दूरी मिलना आपका अधिकार है; 16वें दिन से हर दिन 0.05 प्रतिशत देरी का मुआवज़ा मिलता है। क्या कोई और सवाल है?';
+  }
+
   if (/खो\s*गया|गुम|lost|job\s*card|जॉब\s*कार्ड/i.test(text)) {
+    if (isEn) {
+      return 'If your job card is lost, submit Aadhaar and a photo to the Gram Rozgar Sevak or Gram Panchayat for a free duplicate card, issued within 15 days. Anything else?';
+    }
     return isMr
       ? 'जॉब कार्ड हरवले असल्यास आधार कार्ड आणि फोटो घेऊन ग्राम रोजगार सेवकांकडे मोफत नवीन किंवा डुप्लिकेट कार्डासाठी अर्ज करा, १५ दिवसांत कार्ड मिळते. आणखी काही प्रश्न आहे का?'
       : 'अगर जॉब कार्ड खो गया है तो आधार कार्ड और फोटो लेकर ग्राम रोज़गार सेवक के पास मुफ़्त नया या डुप्लीकेट कार्ड बनवा सकते हैं, जो 15 दिन में मिल जाता है। क्या कोई और सवाल है?';
   }
 
   if (/खाता\s*बदल|account\s*change|timings?|कितने\s*बजे|hours?|how\s+long|कितने\s*दिन\s*में/i.test(text)) {
+    if (isEn) {
+      return 'Rural bank branches and BC Sakhi counters open 10 AM to 4 PM, and fixed payments credit within 48 to 72 hours after verification. Anything else I can help with?';
+    }
     return isMr
       ? 'बँक आणि बीसी सखी केंद्र सकाळी १० ते दुपारी ४ पर्यंत सुरू असते; दुरुस्ती झाल्यानंतर ४८ ते ७२ तासांत पैसे थेट खात्यात जमा होतात. आणखी काही प्रश्न आहे का?'
       : 'बैंक और बीसी सखी केंद्र सुबह 10 से शाम 4 बजे तक खुलते हैं; सुधार दर्ज होने के 48 से 72 घंटे में पैसा सीधे खाते में आ जाता है। क्या कोई और सवाल है?';

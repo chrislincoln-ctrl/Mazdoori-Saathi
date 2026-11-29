@@ -66,7 +66,7 @@ interface FeaturePhoneProps {
 const KEYPAD_KEYS: Array<{ digit: string; sub: string }> = [
   { digit: '1', sub: 'हाँ / Status' },
   { digit: '2', sub: 'मराठी / Didi' },
-  { digit: '3', sub: 'DEF' },
+  { digit: '3', sub: 'नहीं / No' },
   { digit: '4', sub: 'फिर से' },
   { digit: '5', sub: 'धीरे / Slow' },
   { digit: '6', sub: 'MNO' },
@@ -86,8 +86,12 @@ function formatDuration(sec: number): string {
 
 function getContextualHint(phase: CallMachineState['phase'], lang: SupportedLanguage): string | null {
   const isMr = lang === 'mr-IN';
+  const isEn = lang === 'en-IN';
+  const isBn = lang === 'bn-IN';
   switch (phase) {
     case 'AWAIT_INTENT':
+      if (isEn) return 'Say: “Where is my payment?” · Or press 2 for Marathi';
+      if (isBn) return 'বলুন: “আমার টাকা আসেনি” · বাংলায় বা অন্য ভাষায় বলুন';
       return isMr
         ? 'उदाहरण: “माझे पैसे आले नाहीत” · किंवा हिंदीसाठी HI दाबा'
         : 'बोलें: “मेरा पैसा नहीं आया” · या मराठी के लिए 2 दबाएँ';
@@ -95,25 +99,32 @@ function getContextualHint(phase: CallMachineState['phase'], lang: SupportedLang
     case 'VERIFY_IDENTITY':
     case 'CONFIRM_JOB_CARD_DIGITS':
     case 'OFFER_COMPLAINT':
+      if (isEn) return 'Say: “Yes” / “No” · or press Keypad 1 (Yes) / 3 (No)';
+      if (isBn) return 'বলুন: “হ্যাঁ” / “না” · অথবা 1 (হ্যাঁ) / 3 (না) চাপুন';
       return isMr
-        ? 'बोला: “हो” / “नाही” · किंवा कीपॅड 1 (हो) / 2 (नाही)'
-        : 'बोलें: “हाँ” / “नहीं” · या कीपैड 1 (हाँ) / 2 (नहीं)';
+        ? 'बोला: “हो” / “नाही” · किंवा कीपॅड 1 (हो) / 3 (नाही)'
+        : 'बोलें: “हाँ” / “नहीं” · या कीपैड 1 (हाँ) / 3 (नहीं)';
     case 'ASK_JOB_CARD_DIGITS':
+      if (isEn) return 'Say the last 4 digits of your Job Card (e.g. 7412) or press keypad';
       return isMr
         ? 'जॉब कार्डचे शेवटचे 4 अंक बोला (उदा. 7412) किंवा कीपॅड दाबा'
         : 'आख़िरी 4 अंक बोलें (जैसे: 7412) या कीपैड से दबाएँ';
     case 'KEYPAD_FALLBACK':
+      if (isEn) return 'Press 1 (Wage status) · 2 (Talk to Didi) · 3 (No)';
       return isMr
         ? 'कीपॅड दाबा: 1 (मजुरी माहिती) · 2 (ताईंशी बोला)'
         : 'कीपैड दबाएँ: 1 (मज़दूरी स्थिति) · 2 (दीदी से बात)';
     case 'FOLLOWUP_RESOLUTION':
+      if (isEn) return 'Say: “Yes, go ahead” (or ask any question) · Press 1 (Resolve) / 3 (No)';
       return isMr
-        ? 'बोला: “हो, तयार आहे” (किंवा कोणताही प्रश्न विचारा) · कीपॅड 1 (समस्या सोडवा)'
-        : 'बोलें: “हाँ, तैयार है — ठीक कर दीजिए” (या कोई भी सवाल पूछें) · कीपैड 1 (समस्या हल करें)';
+        ? 'बोला: “हो, तयार आहे” (किंवा कोणताही प्रश्न विचारा) · कीपॅड 1 (सोडवा) / 3 (नाही)'
+        : 'बोलें: “हाँ, तैयार है — ठीक कर दीजिए” (या कोई भी सवाल पूछें) · कीपैड 1 (हाँ) / 3 (नहीं)';
     case 'ASK_ANYTHING_ELSE':
+      if (isEn) return 'Ask any next question · Or say “No” / press 3 to finish';
+      if (isBn) return 'আরও প্রশ্ন বলুন · অথবা “না” / 3 চাপুন';
       return isMr
-        ? 'बोला “नाही” किंवा थांबा (कॉल बंद होईल)'
-        : 'बोलें “नहीं” या चुप रहें (कॉल बंद होगी)';
+        ? 'पुढचा प्रश्न विचारा · किंवा “नाही” / 3 दाबा'
+        : 'दूसरा सवाल पूछें · या “नहीं” / कीपैड 3 दबाएँ';
     default:
       return null;
   }
@@ -817,13 +828,21 @@ export function FeaturePhone({
                     </span>
                   </motion.button>
                   <p className="font-script text-center text-[11px] font-semibold text-[var(--ink-secondary)]">
-                    {callState.language === 'mr-IN'
-                      ? `कीपॅड 4: पुन्हा ऐका · कीपॅड 5: ${
-                          callState.speechRate < 0.8 ? 'सामान्य वेग (0.72x चालू)' : 'हळू बोला'
-                        }`
-                      : `कीपैड 4: फिर से सुनें · कीपैड 5: ${
-                          callState.speechRate < 0.8 ? 'सामान्य गति (0.72x चालू)' : 'धीरे बोलें'
-                        }`}
+                    {callState.language === 'en-IN'
+                      ? `Key 4: Repeat · Key 5: ${
+                          callState.speechRate < 0.8 ? 'Normal Speed (0.72x ON)' : 'Slow Down'
+                        } · Key 3: No`
+                      : callState.language === 'bn-IN'
+                        ? `4: আবার শুনুন · 5: ${
+                            callState.speechRate < 0.8 ? 'স্বাভাবিক গতি' : 'ধীরে বলুন'
+                          } · 3: না`
+                        : callState.language === 'mr-IN'
+                          ? `कीपॅड 4: पुन्हा ऐका · 5: ${
+                              callState.speechRate < 0.8 ? 'सामान्य वेग' : 'हळू बोला'
+                            } · 3: नाही`
+                          : `कीपैड 4: फिर से सुनें · 5: ${
+                              callState.speechRate < 0.8 ? 'सामान्य गति' : 'धीरे बोलें'
+                            } · 3: नहीं`}
                   </p>
                 </div>
 
@@ -913,7 +932,9 @@ export function FeaturePhone({
           <p className="text-xs font-bold text-[var(--ink-primary)]">
             Speak or simulate worker voice
           </p>
-          <span className="text-[11px] text-[var(--ink-muted)]">Hindi · Hinglish · Marathi</span>
+          <span className="text-[11px] text-[var(--ink-muted)]">
+            Hindi · English · Marathi · Bengali
+          </span>
         </div>
 
         <div className="mt-2 flex flex-wrap gap-1.5">
