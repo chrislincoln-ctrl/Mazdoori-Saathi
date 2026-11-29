@@ -34,7 +34,7 @@ interface VolunteerConsoleProps {
   onCallWorkerAsVolunteer: (caseItem: GrievanceCase) => void;
   callState: CallMachineState;
   voiceMode: VoiceProviderMode;
-  lastTtsMeta: { provider: 'sarvam' | 'browser'; cached: boolean; latencyMs: number } | null;
+  lastTtsMeta: { provider: 'sarvam' | 'gemini' | 'browser'; cached: boolean; latencyMs: number } | null;
   activeTab: 'queue' | 'debug' | 'evidence';
   onChangeTab: (tab: 'queue' | 'debug' | 'evidence') => void;
 }
@@ -549,7 +549,9 @@ export function VolunteerConsole({
                     ? `Cache HIT (${lastTtsMeta.latencyMs}ms · ₹0)`
                     : lastTtsMeta.provider === 'sarvam'
                       ? `Sarvam Live (${lastTtsMeta.latencyMs}ms)`
-                      : 'Browser Zero-Key'}
+                      : lastTtsMeta.provider === 'gemini'
+                        ? `Gemini 3.8 TTS (${lastTtsMeta.latencyMs}ms)`
+                        : 'Browser Zero-Key'}
                 </p>
               )}
             </div>

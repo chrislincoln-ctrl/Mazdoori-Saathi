@@ -141,10 +141,10 @@ const LANGUAGE_TRIGGERS: Array<{ lang: SupportedLanguage; patterns: RegExp[] }> 
 ];
 
 const HINGLISH_OR_REGIONAL_LATIN_REGEX =
-  /\b(mera|mere|meri|paisa|paise|nahi|nahin|aaya|aayi|aaye|kya|hai|hain|kab|milega|milegi|bhai|didi|haan|han|theek|thik|kar|do|karo|batao|bataiye|jaana|jana|chahiye|kaam|mazdoori|majduri|majuri|bhugtan|hamar|aail|mein|ka|ki|ke|ko|hoon|hun|shuru|lagao|baje|din|kal|aaj|saathi|sathi|kaha|kahan|kaise|kyun|kyon|bol|bolo|suno|dheere|phir|dobara|shikayat|darj|aami|amar|taka|bangla|majhe|pagaar)\b/i;
+  /\b(mera|mere|meri|paisa|paise|nahi|nahin|aaya|aayi|aaye|kya|hai|hain|kab|milega|milegi|bhai|didi|haan|han|theek|thik|kar|karo|batao|bataiye|bata\s+do|kar\s+do|de\s+do|jaana|jana|chahiye|kaam|mazdoori|majduri|majuri|bhugtan|hamar|aail|mein|ka|ki|ke|ko|hoon|hun|shuru|lagao|baje|din|kal|aaj|saathi|sathi|kaha|kahan|kaise|kyun|kyon|bol|bolo|suno|dheere|phir|dobara|shikayat|darj|aami|amar|taka|bangla|majhe|pagaar)\b/i;
 
 const ENGLISH_CUE_WORDS_REGEX =
-  /\b(what|where|when|how|why|which|who|after|before|current|contract|vacancy|vacancies|open|work|wage|wages|payment|documents?|carry|bring|travel(?:ing|ling)?|going|tomorrow|please|thank|thanks|check|problem|issue|help|need|can|will|would|should|could|is|are|there|any|this|that|my|the|for|to|get|from|bank|card|days?|fees?|free|speak|english|completed|available|next|project|job|hello|yes|no|slow|repeat)\b/gi;
+  /\b(what|where|when|how|why|which|who|after|before|current|contract|vacancy|vacancies|open|work|wage|wages|payment|documents?|carry|bring|travel(?:ing|ling)?|going|tomorrow|please|thank|thanks|check|problem|issue|help|need|can|will|would|should|could|is|are|there|any|this|that|my|the|for|to|do|it|i|have|get|from|bank|card|passbook|ready|days?|fees?|free|speak|english|completed|available|next|project|job|hello|yes|okay|ok|sure|go|ahead|proceed|fix|solve|no|slow|repeat)\b/gi;
 
 export function detectLanguageFromText(
   text: string,
@@ -365,6 +365,13 @@ const INTENT_RULES: IntentRule[] = [
       /\bok\b/i,
       /\bkar\s*do\b/i,
       /\bkar\s*dijiye\b/i,
+      /\bdo\s+my\s+job\b/i,
+      /\bdo\s+it\b/i,
+      /\bgo\s+ahead\b/i,
+      /\bplease\s+do\b/i,
+      /\bproceed\b/i,
+      /\bsure\b/i,
+      /\bapprove\b/i,
       /\bsolve\b/i,
       /\bfix\s*it\b/i,
       /\bconfirm\b/i,
@@ -585,6 +592,16 @@ export function shouldRouteToConversationalAI(
       cleaned
     );
 
+  if (state.phase === 'FOLLOWUP_RESOLUTION') {
+    if ((localIntent === 'confirm_yes' || localIntent === 'confirm_no') && !hasQuestionCue) {
+      return false;
+    }
+    if (localIntent === 'goodbye' || localIntent === 'repeat' || localIntent === 'slower') {
+      return false;
+    }
+    return true;
+  }
+
   // If the speaker switched language mid-sentence WHILE asking a real open question (e.g. Bengali/Marathi bank docs query),
   // route to conversational AI in that new language instead of stopping on a bare language-switch greeting!
   if (OPEN_QUESTION_REGEX.test(cleaned)) {
@@ -605,14 +622,6 @@ export function shouldRouteToConversationalAI(
 
   if (state.phase === 'ASK_JOB_CARD_DIGITS' || state.phase === 'CONFIRM_JOB_CARD_DIGITS') {
     return false;
-  }
-
-  if (state.phase === 'FOLLOWUP_RESOLUTION') {
-    const isShortYesNo =
-      (localIntent === 'confirm_yes' || localIntent === 'confirm_no') &&
-      wordCount <= 6 &&
-      !hasQuestionCue;
-    return !isShortYesNo;
   }
 
   if (state.identityVerified) {

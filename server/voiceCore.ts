@@ -1,10 +1,43 @@
 const SARVAM_BASE = 'https://api.sarvam.ai';
 const GEMINI_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1/interactions';
+const GEMINI_BETA_INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 export const DEFAULT_STT_MODEL = process.env.SARVAM_STT_MODEL || 'saaras:v3';
 export const DEFAULT_TTS_MODEL = process.env.SARVAM_TTS_MODEL || 'bulbul:v3';
 export const DEFAULT_TTS_SPEAKER = process.env.SARVAM_TTS_SPEAKER || 'ritu';
 export const DEFAULT_LLM_MODEL = process.env.SARVAM_LLM_MODEL || 'sarvam-105b-conversations';
 export const DEFAULT_GEMINI_MODEL = process.env.GEMINI_LLM_MODEL || 'gemini-3.5-flash-lite';
+export const DEFAULT_GEMINI_TTS_MODEL = process.env.GEMINI_TTS_MODEL || 'gemini-3.8-flash-tts';
+
+const SARVAM_QUOTA_COOLDOWN_MS = 5 * 60 * 1000;
+const sarvamExhaustedKeys = new Map<string, number>();
+
+function sarvamQuotaKeyId(apiKey: string): string {
+  return apiKey.slice(-6) || 'default';
+}
+
+function isSarvamQuotaExhausted(apiKey: string): boolean {
+  if (!apiKey) return false;
+  const id = sarvamQuotaKeyId(apiKey);
+  const until = sarvamExhaustedKeys.get(id);
+  if (!until) return false;
+  if (Date.now() >= until) {
+    sarvamExhaustedKeys.delete(id);
+    return false;
+  }
+  return true;
+}
+
+function markSarvamQuotaExhausted(apiKey: string): void {
+  if (!apiKey) return;
+  sarvamExhaustedKeys.set(sarvamQuotaKeyId(apiKey), Date.now() + SARVAM_QUOTA_COOLDOWN_MS);
+}
+
+function isQuotaStatusOrMessage(status: number, detail: string): boolean {
+  return (
+    status === 402 ||
+    /insufficient_quota|no credits available|out of credits/i.test(detail)
+  );
+}
 
 export function resolveGeminiKey(): string {
   const k = (process.env.GEMINI_API_KEY || '').trim().replace(/^["']|["']$/g, '').trim();
@@ -88,7 +121,10 @@ async function callGeminiText(
 
 // Lightweight in-memory TTS audio cache (cuts repeated prompt latency from ~1.2s -> <20ms and saves ~80% TTS cost)
 const MAX_TTS_CACHE = 80;
-const ttsAudioCache = new Map<string, { audioBase64: string; model: string; speaker: string }>();
+const ttsAudioCache = new Map<
+  string,
+  { audioBase64: string; mimeType: string; provider: 'sarvam' | 'gemini'; model: string; speaker: string }
+>();
 
 // Per-IP sliding window rate guard to protect public live-link Sarvam credits
 const RATE_WINDOW_MS = 10 * 60 * 1000;
@@ -109,11 +145,15 @@ export function checkRateLimit(clientIp: string): boolean {
 }
 
 export function resolveSarvamKeyFromHeader(headerValue?: string | null): string {
+  const userHeaderKey = String(headerValue || '').trim();
+  if (userHeaderKey) {
+    return userHeaderKey;
+  }
   const envKey = (process.env.SARVAM_API_KEY || '').trim();
   if (envKey && envKey !== 'your_sarvam_api_key_here') {
     return envKey;
   }
-  return String(headerValue || '').trim();
+  return '';
 }
 
 export function buildVoiceStatus(headerKey?: string | null) {
@@ -132,7 +172,7 @@ export function buildVoiceStatus(headerKey?: string | null) {
         ? DEFAULT_LLM_MODEL
         : 'local-rules',
     ttsCacheEntries: ttsAudioCache.size,
-    mode: sarvamConfigured ? 'sarvam' : 'browser-zero-key',
+    mode: sarvamConfigured || geminiConfigured ? 'sarvam' : 'browser-zero-key',
   };
 }
 
@@ -568,6 +608,156 @@ export async function runConverseRequest(params: {
   return { status: 200, body: { ok: false, fallback: true, reason: 'no_model_available' } };
 }
 
+async function callGeminiAudioStt(
+  audioBytes: Uint8Array,
+  mimeType: string,
+  fallbackLang: string
+): Promise<{ transcript: string; languageCode: string; model: string } | null> {
+  const apiKey = resolveGeminiKey();
+  if (!apiKey) return null;
+
+  const base64Audio = Buffer.from(audioBytes).toString('base64');
+  const modelsToTry = ['gemini-3.5-flash-lite', DEFAULT_GEMINI_MODEL, 'gemini-3.6-flash'].filter(
+    (m, i, arr) => Boolean(m) && arr.indexOf(m) === i
+  );
+
+  for (const model of modelsToTry) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 8500);
+    try {
+      const res = await fetch(GEMINI_BETA_INTERACTIONS_URL, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          model,
+          input: [
+            {
+              type: 'text',
+              text: 'Transcribe the spoken human speech verbatim in its exact spoken language and native script (Devanagari for Hindi/Marathi, Bengali script for Bengali, Telugu script for Telugu, Tamil script for Tamil, Latin script for English or Hinglish). If the audio contains only silence or background noise with no intelligible words, return {"transcript":"","languageCode":"hi-IN"}. Return ONLY a single valid JSON object with keys "transcript" and "languageCode" (one of hi-IN, en-IN, mr-IN, bn-IN, te-IN, ta-IN).',
+            },
+            {
+              type: 'audio',
+              data: base64Audio,
+              mime_type: mimeType,
+            },
+          ],
+          store: false,
+          generation_config: {
+            thinking_level: resolveThinkingLevelForModel(model, true),
+          },
+        }),
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+      if (!res.ok) continue;
+
+      const data = (await res.json()) as {
+        steps?: Array<{
+          type?: string;
+          content?: Array<{ type?: string; text?: string }>;
+        }>;
+      };
+      const rawText = (data.steps ?? [])
+        .filter((s) => s.type === 'model_output')
+        .flatMap((s) => s.content ?? [])
+        .filter((c) => c.type === 'text' && typeof c.text === 'string')
+        .map((c) => c.text || '')
+        .join('')
+        .trim();
+      if (!rawText) continue;
+
+      const parsed = parseStructuredJson(rawText);
+      const transcript =
+        parsed && typeof parsed.transcript === 'string'
+          ? parsed.transcript.trim()
+          : rawText.replace(/^["']|["']$/g, '').trim();
+      const langRaw = parsed && typeof parsed.languageCode === 'string' ? parsed.languageCode : '';
+      return {
+        transcript,
+        languageCode: normalizeDetectedLang(langRaw, fallbackLang),
+        model,
+      };
+    } catch {
+      clearTimeout(timeout);
+      continue;
+    }
+  }
+  return null;
+}
+
+async function callGeminiTts(
+  text: string,
+  languageCode: string,
+  pace: number
+): Promise<{ audioBase64: string; mimeType: string; model: string } | null> {
+  const apiKey = resolveGeminiKey();
+  if (!apiKey) return null;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 11000);
+  const styleHint =
+    pace < 0.85
+      ? 'slow, extra clear, calm warm Indian female helper voice speaking naturally'
+      : 'warm, calm, natural Indian female helper voice at moderate pace';
+
+  try {
+    const res = await fetch(GEMINI_BETA_INTERACTIONS_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: JSON.stringify({
+        model: DEFAULT_GEMINI_TTS_MODEL,
+        input: [
+          {
+            type: 'user_input',
+            content: [
+              {
+                type: 'text',
+                text: `[${normalizeDetectedLang(languageCode)}] ${text.slice(0, 2400)}`.replace(
+                  /^\[[^\]]+\]\s*/,
+                  ''
+                ),
+                annotations: [{ type: 'speech_metadata', style: styleHint }],
+              },
+            ],
+          },
+        ],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [{ voice: 'Kore' }],
+        },
+      }),
+      signal: controller.signal,
+    });
+    clearTimeout(timeout);
+    if (!res.ok) return null;
+
+    const data = (await res.json()) as {
+      steps?: Array<{
+        type?: string;
+        content?: Array<{ type?: string; data?: string; mime_type?: string }>;
+      }>;
+    };
+    const audioItem = (data.steps ?? [])
+      .flatMap((s) => s.content ?? [])
+      .find((c) => c.type === 'audio' && typeof c.data === 'string' && c.data.length > 0);
+    if (!audioItem?.data) return null;
+    return {
+      audioBase64: audioItem.data,
+      mimeType: audioItem.mime_type || 'audio/wav',
+      model: DEFAULT_GEMINI_TTS_MODEL,
+    };
+  } catch {
+    clearTimeout(timeout);
+    return null;
+  }
+}
+
 export async function runSttRequest(params: {
   audioBytes: Uint8Array;
   mimeType: string;
@@ -578,14 +768,15 @@ export async function runSttRequest(params: {
   clientIp: string;
 }) {
   const startedAt = Date.now();
-  if (!params.apiKey) {
+  const hasGemini = Boolean(resolveGeminiKey());
+  if (!params.apiKey && !hasGemini) {
     return {
       status: 200,
       body: {
         ok: false,
         fallback: true,
         reason: 'key_not_set',
-        message: 'SARVAM_API_KEY not set — using Browser Web Speech zero-key adapter.',
+        message: 'Voice API key not set — using Browser Web Speech zero-key adapter.',
       },
     };
   }
@@ -611,6 +802,10 @@ export async function runSttRequest(params: {
       safeMime === 'audio/wav'
         ? 'utterance.wav'
         : params.fileName || 'utterance.webm';
+    const fallbackLang = normalizeDetectedLang(
+      params.languageCode === 'unknown' ? 'hi-IN' : params.languageCode,
+      'hi-IN'
+    );
 
     const audioBlob = new Blob([new Uint8Array(params.audioBytes)], {
       type: safeMime,
@@ -657,56 +852,95 @@ export async function runSttRequest(params: {
       }
     };
 
-    let attempt = await callSarvamSttOnce(params.languageCode || 'unknown');
-    if (
-      attempt.ok &&
-      !(attempt.data.transcript || '').trim()
-    ) {
-      const retryLang = params.languageCode === 'unknown' ? 'hi-IN' : 'unknown';
-      const retry = await callSarvamSttOnce(retryLang);
-      if (retry.ok && (retry.data.transcript || '').trim()) {
-        attempt = retry;
-      }
-    }
+    let lastSarvamFailure: {
+      status: number;
+      message: string;
+      isNetwork: boolean;
+    } | null = null;
 
-    if (!attempt.ok) {
-      if ('networkError' in attempt && attempt.networkError) {
+    if (params.apiKey && !isSarvamQuotaExhausted(params.apiKey)) {
+      let attempt = await callSarvamSttOnce(params.languageCode || 'unknown');
+      if (attempt.ok && !(attempt.data.transcript || '').trim()) {
+        const retryLang = params.languageCode === 'unknown' ? 'hi-IN' : 'unknown';
+        const retry = await callSarvamSttOnce(retryLang);
+        if (retry.ok && (retry.data.transcript || '').trim()) {
+          attempt = retry;
+        }
+      }
+
+      if (attempt.ok) {
+        const data = attempt.data;
         return {
           status: 200,
           body: {
-            ok: false,
-            fallback: true,
-            reason: 'network_error',
-            message: attempt.networkError,
+            ok: true,
+            provider: 'sarvam',
+            model: DEFAULT_STT_MODEL,
+            transcript: data.transcript || '',
+            languageCode: normalizeDetectedLang(data.language_code, fallbackLang),
+            confidence:
+              typeof data.language_probability === 'number'
+                ? Math.max(0.75, Math.min(0.99, data.language_probability))
+                : 0.92,
+            latencyMs: Date.now() - startedAt,
+          },
+        };
+      } else {
+        const isNetwork = 'networkError' in attempt && Boolean(attempt.networkError);
+        const errDetail =
+          ('networkError' in attempt ? attempt.networkError : undefined) ??
+          ('message' in attempt ? attempt.message : undefined) ??
+          'Sarvam STT request failed';
+        lastSarvamFailure = {
+          status: attempt.status,
+          message: errDetail,
+          isNetwork,
+        };
+        if (isQuotaStatusOrMessage(attempt.status, errDetail)) {
+          markSarvamQuotaExhausted(params.apiKey);
+        }
+      }
+    }
+
+    // Automatic Gemini multimodal Audio STT failover when Sarvam is unconfigured, rate-limited, or out of credits
+    if (hasGemini) {
+      const gemStt = await callGeminiAudioStt(params.audioBytes, safeMime, fallbackLang);
+      if (gemStt) {
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            provider: 'gemini',
+            model: gemStt.model,
+            transcript: gemStt.transcript,
+            languageCode: gemStt.languageCode,
+            confidence: gemStt.transcript ? 0.94 : 0.0,
+            latencyMs: Date.now() - startedAt,
           },
         };
       }
+    }
+
+    if (lastSarvamFailure?.isNetwork) {
       return {
         status: 200,
         body: {
           ok: false,
           fallback: true,
-          reason: 'upstream_error',
-          status: attempt.status,
-          message: attempt.message,
+          reason: 'network_error',
+          message: lastSarvamFailure.message,
         },
       };
     }
 
-    const data = attempt.data;
     return {
       status: 200,
       body: {
-        ok: true,
-        provider: 'sarvam',
-        model: DEFAULT_STT_MODEL,
-        transcript: data.transcript || '',
-        languageCode: normalizeDetectedLang(data.language_code, params.languageCode === 'unknown' ? 'hi-IN' : params.languageCode),
-        confidence:
-          typeof data.language_probability === 'number'
-            ? Math.max(0.75, Math.min(0.99, data.language_probability))
-            : 0.92,
-        latencyMs: Date.now() - startedAt,
+        ok: false,
+        fallback: true,
+        reason: 'upstream_error',
+        status: lastSarvamFailure?.status ?? 503,
+        message: lastSarvamFailure?.message ?? 'Cloud STT temporarily unavailable.',
       },
     };
   } catch (err) {
@@ -730,14 +964,15 @@ export async function runTtsRequest(params: {
   clientIp: string;
 }) {
   const startedAt = Date.now();
-  if (!params.apiKey) {
+  const hasGemini = Boolean(resolveGeminiKey());
+  if (!params.apiKey && !hasGemini) {
     return {
       status: 200,
       body: {
         ok: false,
         fallback: true,
         reason: 'key_not_set',
-        message: 'SARVAM_API_KEY not set — using Browser speechSynthesis zero-key adapter.',
+        message: 'SARVAM_API_KEY / GEMINI_API_KEY not set — using Browser speechSynthesis zero-key adapter.',
       },
     };
   }
@@ -755,12 +990,12 @@ export async function runTtsRequest(params: {
       status: 200,
       body: {
         ok: true,
-        provider: 'sarvam',
+        provider: cached.provider,
         cached: true,
         model: cached.model,
         speaker: cached.speaker,
         audioBase64: cached.audioBase64,
-        mimeType: 'audio/wav',
+        mimeType: cached.mimeType,
         latencyMs: Math.max(1, Date.now() - startedAt),
       },
     };
@@ -770,66 +1005,105 @@ export async function runTtsRequest(params: {
     return { status: 200, body: { ok: false, fallback: true, reason: 'rate_limited' } };
   }
 
+  let lastStatus = 503;
+  let lastDetail = 'TTS temporarily unavailable.';
+
   try {
-    const upstream = await fetch(`${SARVAM_BASE}/text-to-speech`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'api-subscription-key': params.apiKey,
-      },
-      body: JSON.stringify({
-        text: text.slice(0, 2400),
-        target_language_code: params.languageCode || 'hi-IN',
-        model: DEFAULT_TTS_MODEL,
-        speaker: DEFAULT_TTS_SPEAKER,
-        pace,
-        speech_sample_rate: 22050,
-        enable_preprocessing: true,
-      }),
-    });
-
-    if (!upstream.ok) {
-      const detail = await upstream.text().catch(() => upstream.statusText);
-      return {
-        status: 200,
-        body: {
-          ok: false,
-          fallback: true,
-          reason: 'upstream_error',
-          status: upstream.status,
-          message: detail.slice(0, 240),
+    if (params.apiKey && !isSarvamQuotaExhausted(params.apiKey)) {
+      const upstream = await fetch(`${SARVAM_BASE}/text-to-speech`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'api-subscription-key': params.apiKey,
         },
-      };
+        body: JSON.stringify({
+          text: text.slice(0, 2400),
+          target_language_code: params.languageCode || 'hi-IN',
+          model: DEFAULT_TTS_MODEL,
+          speaker: DEFAULT_TTS_SPEAKER,
+          pace,
+          speech_sample_rate: 22050,
+          enable_preprocessing: true,
+        }),
+      });
+
+      if (upstream.ok) {
+        const data = (await upstream.json()) as { audios?: string[] };
+        const audioBase64 = data.audios?.[0];
+        if (audioBase64) {
+          if (ttsAudioCache.size >= MAX_TTS_CACHE) {
+            const oldestKey = ttsAudioCache.keys().next().value;
+            if (oldestKey) ttsAudioCache.delete(oldestKey);
+          }
+          ttsAudioCache.set(cacheKey, {
+            audioBase64,
+            mimeType: 'audio/wav',
+            provider: 'sarvam',
+            model: DEFAULT_TTS_MODEL,
+            speaker: DEFAULT_TTS_SPEAKER,
+          });
+          return {
+            status: 200,
+            body: {
+              ok: true,
+              provider: 'sarvam',
+              cached: false,
+              model: DEFAULT_TTS_MODEL,
+              speaker: DEFAULT_TTS_SPEAKER,
+              audioBase64,
+              mimeType: 'audio/wav',
+              latencyMs: Date.now() - startedAt,
+            },
+          };
+        }
+      } else {
+        lastStatus = upstream.status;
+        lastDetail = await upstream.text().catch(() => upstream.statusText);
+        if (isQuotaStatusOrMessage(upstream.status, lastDetail)) {
+          markSarvamQuotaExhausted(params.apiKey);
+        }
+      }
     }
 
-    const data = (await upstream.json()) as { audios?: string[] };
-    const audioBase64 = data.audios?.[0];
-    if (!audioBase64) {
-      return { status: 200, body: { ok: false, fallback: true, reason: 'empty_audio' } };
+    // Automatic Gemini 3.8 Neural TTS failover when Sarvam is out of credits or unavailable
+    if (hasGemini) {
+      const gemTts = await callGeminiTts(text, params.languageCode, pace);
+      if (gemTts) {
+        if (ttsAudioCache.size >= MAX_TTS_CACHE) {
+          const oldestKey = ttsAudioCache.keys().next().value;
+          if (oldestKey) ttsAudioCache.delete(oldestKey);
+        }
+        ttsAudioCache.set(cacheKey, {
+          audioBase64: gemTts.audioBase64,
+          mimeType: gemTts.mimeType,
+          provider: 'gemini',
+          model: gemTts.model,
+          speaker: 'Kore',
+        });
+        return {
+          status: 200,
+          body: {
+            ok: true,
+            provider: 'gemini',
+            cached: false,
+            model: gemTts.model,
+            speaker: 'Kore',
+            audioBase64: gemTts.audioBase64,
+            mimeType: gemTts.mimeType,
+            latencyMs: Date.now() - startedAt,
+          },
+        };
+      }
     }
-
-    // Store in bounded LRU-like cache for instant repeat playback
-    if (ttsAudioCache.size >= MAX_TTS_CACHE) {
-      const oldestKey = ttsAudioCache.keys().next().value;
-      if (oldestKey) ttsAudioCache.delete(oldestKey);
-    }
-    ttsAudioCache.set(cacheKey, {
-      audioBase64,
-      model: DEFAULT_TTS_MODEL,
-      speaker: DEFAULT_TTS_SPEAKER,
-    });
 
     return {
       status: 200,
       body: {
-        ok: true,
-        provider: 'sarvam',
-        cached: false,
-        model: DEFAULT_TTS_MODEL,
-        speaker: DEFAULT_TTS_SPEAKER,
-        audioBase64,
-        mimeType: 'audio/wav',
-        latencyMs: Date.now() - startedAt,
+        ok: false,
+        fallback: true,
+        reason: 'upstream_error',
+        status: lastStatus,
+        message: lastDetail.slice(0, 240),
       },
     };
   } catch (err) {
@@ -839,7 +1113,7 @@ export async function runTtsRequest(params: {
         ok: false,
         fallback: true,
         reason: 'network_error',
-        message: err instanceof Error ? err.message : 'Sarvam TTS request failed',
+        message: err instanceof Error ? err.message : 'TTS request failed',
       },
     };
   }

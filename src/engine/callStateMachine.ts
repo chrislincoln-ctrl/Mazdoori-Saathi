@@ -662,7 +662,11 @@ function finalizeFollowupResolution(
   const resolvedCard: StatusCardDisplay = {
     status: 'paid',
     tone: 'green',
-    title: isMr ? 'समस्या सुटली · Problem Resolved!' : 'समस्या हल हो गई · Problem Resolved!',
+    title: isEn
+      ? 'Problem Resolved! · Payment Re-Queued'
+      : isMr
+        ? 'समस्या सुटली · Problem Resolved!'
+        : 'समस्या हल हो गई · Problem Resolved!',
     amountRupees: amount,
     primaryDateLabel: `Resolved live by Savitri Didi · Case #${caseId}`,
     nextStep: resolutionSummaryEn,

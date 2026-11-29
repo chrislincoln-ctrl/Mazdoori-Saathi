@@ -9,7 +9,7 @@ import type {
 export interface SpeakCallbacks {
   onStart?: () => void;
   onEnd?: () => void;
-  onMeta?: (meta: { provider: 'sarvam' | 'browser'; cached: boolean; latencyMs: number }) => void;
+  onMeta?: (meta: { provider: 'sarvam' | 'gemini' | 'browser'; cached: boolean; latencyMs: number }) => void;
 }
 
 export interface ListenCallbacks {
@@ -176,7 +176,10 @@ class VoiceAdapterController {
   private serverGeminiConfigured = false;
   private speechGenerationId = 0;
   // Client-side TTS audio cache so pre-warmed greetings & repeated replies start in < 5ms!
-  private clientAudioCache = new Map<string, { audioBase64: string; mimeType: string }>();
+  private clientAudioCache = new Map<
+    string,
+    { audioBase64: string; mimeType: string; provider: 'sarvam' | 'gemini' }
+  >();
 
   setSessionSarvamKey(key: string): void {
     this.sessionSarvamKey = key.trim();
@@ -191,7 +194,10 @@ class VoiceAdapterController {
   }
 
   getActiveMode(): VoiceProviderMode {
-    if (this.preferredMode === 'sarvam' && (this.serverSarvamConfigured || this.sessionSarvamKey)) {
+    if (
+      this.preferredMode === 'sarvam' &&
+      (this.serverSarvamConfigured || this.serverGeminiConfigured || this.sessionSarvamKey)
+    ) {
       return 'sarvam';
     }
     return 'browser-zero-key';
@@ -212,7 +218,7 @@ class VoiceAdapterController {
       const data = (await res.json()) as VoiceStatusResponse;
       this.serverSarvamConfigured = data.sarvamConfigured;
       this.serverGeminiConfigured = Boolean(data.geminiConfigured);
-      if (data.sarvamConfigured) {
+      if (data.sarvamConfigured || data.geminiConfigured) {
         this.preferredMode = 'sarvam';
       }
       return data;
@@ -250,11 +256,12 @@ class VoiceAdapterController {
       body: JSON.stringify({ text: text.trim(), languageCode, pace }),
     })
       .then((r) => (r.ok ? r.json() : null))
-      .then((data: { ok?: boolean; audioBase64?: string; mimeType?: string } | null) => {
+      .then((data: { ok?: boolean; provider?: string; audioBase64?: string; mimeType?: string } | null) => {
         if (data?.ok && data.audioBase64) {
           this.clientAudioCache.set(cacheKey, {
             audioBase64: data.audioBase64,
             mimeType: data.mimeType || 'audio/wav',
+            provider: data.provider === 'gemini' ? 'gemini' : 'sarvam',
           });
         }
       })
@@ -493,11 +500,11 @@ class VoiceAdapterController {
       let mimeType = localHit?.mimeType || 'audio/wav';
 
       if (localHit) {
-        callbacks?.onMeta?.({ provider: 'sarvam', cached: true, latencyMs: 3 });
+        callbacks?.onMeta?.({ provider: localHit.provider, cached: true, latencyMs: 3 });
       } else {
         const controller = new AbortController();
-        // Allow up to 11s for long Sarvam Bulbul audio synthesis so playback never aborts mid-fetch
-        const timeout = window.setTimeout(() => controller.abort(), 11000);
+        // Allow up to 13s for Sarvam or Gemini 3.8 neural audio synthesis so playback never aborts mid-fetch
+        const timeout = window.setTimeout(() => controller.abort(), 13000);
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
         if (this.sessionSarvamKey) {
           headers['x-sarvam-key'] = this.sessionSarvamKey;
@@ -516,6 +523,7 @@ class VoiceAdapterController {
 
         const data = (await res.json()) as {
           ok?: boolean;
+          provider?: string;
           cached?: boolean;
           latencyMs?: number;
           audioBase64?: string;
@@ -524,9 +532,15 @@ class VoiceAdapterController {
         if (!data.ok || !data.audioBase64) return false;
         audioBase64 = data.audioBase64;
         mimeType = data.mimeType || 'audio/wav';
-        this.clientAudioCache.set(cacheKey, { audioBase64, mimeType });
+        const resolvedProvider: 'sarvam' | 'gemini' =
+          data.provider === 'gemini' ? 'gemini' : 'sarvam';
+        this.clientAudioCache.set(cacheKey, {
+          audioBase64,
+          mimeType,
+          provider: resolvedProvider,
+        });
         callbacks?.onMeta?.({
-          provider: 'sarvam',
+          provider: resolvedProvider,
           cached: Boolean(data.cached),
           latencyMs: data.latencyMs ?? 0,
         });
@@ -964,7 +978,17 @@ class VoiceAdapterController {
           return;
         }
 
-        callbacks.onInterim?.('Transcribing with Sarvam Saaras...');
+        const formatFriendlySttError = (raw?: string): string => {
+          if (!raw) {
+            return 'Voice recognition unavailable — please retry or tap Speak again.';
+          }
+          if (/insufficient_quota|no credits available|out of credits/i.test(raw)) {
+            return 'Cloud voice quota reached — please retry or tap Speak again.';
+          }
+          return 'Could not transcribe clearly — please speak again or press keypad.';
+        };
+
+        callbacks.onInterim?.('Transcribing voice...');
         void (async () => {
           try {
             const form = new FormData();
@@ -981,6 +1005,7 @@ class VoiceAdapterController {
             const res = await fetch('/api/voice/stt', { method: 'POST', headers, body: form });
             const data = (await res.json()) as {
               ok?: boolean;
+              provider?: string;
               transcript?: string;
               languageCode?: string;
               confidence?: number;
@@ -1012,15 +1037,12 @@ class VoiceAdapterController {
               }
               callbacks.onNoSpeech?.();
             } else {
-              callbacks.onError?.(
-                data.message
-                  ? `Sarvam STT notice: ${data.message.slice(0, 110)}`
-                  : 'Sarvam STT unavailable — try speaking again or use Browser Voice mode.'
-              );
+              callbacks.onError?.(formatFriendlySttError(data.message));
             }
           } catch {
             callbacks.onError?.('Voice upload failed — check connection or type below.');
           } finally {
+            callbacks.onInterim?.('');
             callbacks.onEnd?.();
           }
         })();

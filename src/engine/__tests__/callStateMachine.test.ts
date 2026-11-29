@@ -469,4 +469,44 @@ describe('Mazdoori Saathi — 8-Step Call State Machine & Guardrails', () => {
     expect(endedVia3.state.phase).toBe('ENDED');
     expect(endedVia3.effect.endCall).toBe(true);
   });
+
+  it('resolves FOLLOWUP_RESOLUTION for natural confirmations like "Okay yes, do my job" and long passbook confirmations', () => {
+    const seed = getInitialSeedCases();
+    const targetCase = seed.find((c) => c.status !== 'Resolved')!;
+    const answered = answerVolunteerFollowupCall(createVolunteerFollowupState(targetCase, false), targetCase).state;
+
+    // 1. "Okay yes, do my job" -> auto-mirrors to en-IN, must NOT hijack into chat, and resolves live!
+    const enNlu = analyzeUtterance('Okay yes, do my job', {
+      currentLanguage: answered.language,
+      noisyLine: false,
+    });
+    expect(enNlu.detectedLanguage).toBe('en-IN');
+    expect(enNlu.intent).toBe('confirm_yes');
+    expect(
+      shouldRouteToConversationalAI(
+        'Okay yes, do my job',
+        answered,
+        enNlu.intent,
+        enNlu.confidence
+      )
+    ).toBe(false);
+
+    const enResolved = handleWorkerSpeech({ ...answered, language: 'en-IN' }, 'Okay yes, do my job', seed);
+    expect(enResolved.effect.resolveCaseId).toBe(targetCase.caseId);
+    expect(enResolved.state.statusCard?.tone).toBe('green');
+    expect(enResolved.state.statusCard?.title).toContain('Problem Resolved!');
+
+    // 2. Longer confirmations mentioning passbook / job card must still trigger FOLLOWUP_RESOLUTION!
+    const longEn = 'Yes, I have my passbook and job card ready, please fix it';
+    const longEnNlu = analyzeUtterance(longEn, { currentLanguage: 'hi-IN', noisyLine: false });
+    expect(
+      shouldRouteToConversationalAI(longEn, answered, longEnNlu.intent, longEnNlu.confidence)
+    ).toBe(false);
+
+    const longHi = 'हाँ, पासबुक और जॉब कार्ड तैयार है, ठीक कर दीजिए';
+    const longHiNlu = analyzeUtterance(longHi, { currentLanguage: 'hi-IN', noisyLine: false });
+    expect(
+      shouldRouteToConversationalAI(longHi, answered, longHiNlu.intent, longHiNlu.confidence)
+    ).toBe(false);
+  });
 });

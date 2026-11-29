@@ -80,7 +80,7 @@ export default function App() {
   const [micNotice, setMicNotice] = useState<string | null>(null);
   const [callSeconds, setCallSeconds] = useState(0);
   const [lastTtsMeta, setLastTtsMeta] = useState<{
-    provider: 'sarvam' | 'browser';
+    provider: 'sarvam' | 'gemini' | 'browser';
     cached: boolean;
     latencyMs: number;
   } | null>(null);
@@ -725,6 +725,8 @@ export default function App() {
           void submitWorkerUtterance(transcript, confidence, latencyMs, detectedLanguage);
         },
         onError: (msg) => {
+          setIsListening(false);
+          setInterimText('');
           setMicLevel(0);
           setMicNotice(msg);
         },
